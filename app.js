@@ -54,6 +54,10 @@ async function geocode(addr) {
     const f = j && j.features && j.features[0];
     if (f) hit = { lat: f.geometry.coordinates[1], lon: f.geometry.coordinates[0] };
   } catch (e) {}
+  if (!hit) { // a misread city can sink the search: the street and ZIP alone are enough
+    const zip = /\b\d{5}\b(?!.*\b\d{5}\b)/.exec(q), street = q.split(',')[0];
+    if (zip && street !== q && Core.key(street + zip[0]) !== k) { const h2 = await geocode(street + ', ' + zip[0]); if (h2) hit = h2; }
+  }
   if (hit) { GEO[k] = hit; LS.set('ir.geo', GEO); }
   return hit;
 }
@@ -82,13 +86,22 @@ async function ocr(source, name) {
   const r = await ocrWorker.recognize(source);
   return r.data.text;
 }
+// Phone photos and camera frames read far better when brought to one working size in grey with more contrast.
+function sharpen(src, w, h) {
+  const k = 2600 / Math.max(w, h), c = el('canvas', { width: Math.round(w * k), height: Math.round(h * k) }), x = c.getContext('2d', { willReadFrequently: true });
+  x.imageSmoothingEnabled = true; x.imageSmoothingQuality = 'high'; x.drawImage(src, 0, 0, c.width, c.height);
+  try {
+    const im = x.getImageData(0, 0, c.width, c.height), d = im.data;
+    for (let i = 0; i < d.length; i += 4) { let v = (d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114 - 128) * 1.4 + 128; v = v < 0 ? 0 : v > 255 ? 255 : v; d[i] = d[i + 1] = d[i + 2] = v; }
+    x.putImageData(im, 0, 0);
+  } catch (e) {}
+  return c;
+}
 async function imageCanvas(file) {
   let bmp;
   try { bmp = await createImageBitmap(file, { imageOrientation: 'from-image' }); }
   catch (e) { bmp = await new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => no(new Error('That file is not a picture this browser can open.')); i.src = URL.createObjectURL(file); }); }
-  const k = Math.min(1, 2600 / Math.max(bmp.width, bmp.height)), c = el('canvas', { width: Math.round(bmp.width * k), height: Math.round(bmp.height * k) });
-  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
-  return c;
+  return sharpen(bmp, bmp.width, bmp.height);
 }
 async function pdfPages(file) {
   if (!self.pdfjsLib) { await loadScript('https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js'); pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js'; }
@@ -158,6 +171,10 @@ function openCam() {
   md.getUserMedia({ audio: false, video: want })
     .catch(e => (e && e.name === 'OverconstrainedError') ? md.getUserMedia({ audio: false, video: true }) : Promise.reject(e))
     .then(st => {
+      try { // ask the camera for its sharpest picture: small print needs it
+        const tr = st.getVideoTracks()[0], cap = tr.getCapabilities && tr.getCapabilities();
+        if (cap && cap.width && cap.height) tr.applyConstraints({ width: { ideal: cap.width.max }, height: { ideal: cap.height.max } }).catch(() => {});
+      } catch (e) {}
       camStream = st; camCount = 0; $('#camcount').textContent = 'No pages yet';
       const v = $('#camvideo'); v.srcObject = st; dlg.showModal(); const p = v.play(); if (p && p.catch) p.catch(() => {});
     })
@@ -296,6 +313,7 @@ function render() {
     const chips = el('div', { class: 'chips' });
     if (s.kind === 'extra') chips.append(el('span', { class: 'chip warn' }, 'Other stop'));
     if (s.pin !== 'any') chips.append(el('span', { class: 'chip' }, s.pin === 'first' ? 'First' : 'Last'));
+    if (s.src && !/\d{5}/.test(s.addr) && !/,/.test(s.addr)) chips.append(el('span', { class: 'chip bad' }, 'No city read: check'));
     if (s.src) chips.append(el('span', { class: 'chip' }, s.src.length > 22 ? s.src.slice(0, 20) + '…' : s.src));
     const go = el('a', { class: 'btn go' + (s.status === 'ok' ? '' : ' off'), href: s.status === 'ok' ? navLink(s) : '#', target: '_blank', rel: 'noopener' }, icon('nav'), 'Navigate');
     const mk = (ic, title, fn, cls, dis) => { const b = el('button', { class: 'btn ' + (cls || ''), type: 'button', title, disabled: !!dis }, icon(ic)); b.setAttribute('aria-label', title); b.onclick = fn; return b; };

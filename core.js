@@ -46,15 +46,26 @@
     };
     let m;
     // Forms that print the parts as separate fields: "Address: 3225 Arlington Cir / City: Davenport  State: IA  ZIP: 52803".
-    const reA = /\bAddress\s*[:;]\s*(\d[^,]{3,60}?)\s*(?=,|$)/gi;
+    // A rough scan can garble the labels ("Cay:" for "City:", "1A" for "IA"), so lean on the layout:
+    // street after "Address:", then <label>: city, State: xx, ZIP: 12345 on the next line.
+    const reA = /\bAddress\s*[:;.]?\s*(\d[^,]{3,60}?)\s*(?=,|$|\s+C\w{1,3}y\s*[:;])/gi;
     while ((m = reA.exec(t))) {
       const tail = t.slice(m.index + m[0].length, m.index + m[0].length + 240);
-      const city = /\bCity\s*[:;]\s*([A-Za-z][A-Za-z .'-]{1,28}?)\s*(?=,|\s+(?:State|ZIP|County)\b|$)/i.exec(tail);
-      const st = /\bState\s*[:;]\s*([A-Za-z]{2})\b/i.exec(tail), zip = /\bZIP(?:\s*Code)?\s*[:;]?\s*(\d{5})(?!\d)/i.exec(tail);
-      if (!city || !(st || zip)) continue;
-      const S2 = st && STATES.has(st[1].toUpperCase()) ? st[1].toUpperCase() : '';
+      const st = /\bSt\w{1,3}e\s*[:;.|]*\s*([A-Za-z1|]{2})\b/i.exec(tail);
+      let city = /^[,\s]*(?:\S{1,3}\s+)?\w{2,5}\s*[:;]\s*([A-Za-z][A-Za-z .'-]{1,28}?)\s*[|,.]?\s*(?=,|\s+(?:St\w{1,4}|Z\wP|C\w{3,6}y)\s*[:;.|]|$)/i.exec(tail);
+      if (!city && st) { // whatever sits just before "State:" on that line is the city, however its label was read
+        let seg = tail.slice(0, st.index); seg = seg.slice(seg.lastIndexOf(',') + 1);
+        const lab = /^.*?[:;]\s*/.exec(seg); seg = (lab ? seg.slice(lab[0].length) : seg.trim().replace(/^\S+\s+/, '')).replace(/[^A-Za-z]+$/, '').trim();
+        if (/^[A-Za-z][A-Za-z .'-]{1,28}$/.test(seg)) city = [0, seg];
+      }
+      let zip = /\bZ[I1l|]P(?:\s*Code)?\s*[:;.]?\s*(\d{5})(?!\d)/i.exec(tail);
+      if (!city && !st && !zip) continue; // not a labelled form: the ordinary "street, city, ST zip" search handles it
+      if (!zip) zip = /(?:^|[^\d])(\d{5})(?!\d)/.exec(tail.slice(0, 120));
+      if (!city && !zip) continue;
+      let S2 = st ? st[1].toUpperCase() : '';
+      if (!STATES.has(S2)) { const fix = S2.replace(/[1L|J]/g, 'I'); S2 = STATES.has(fix) && zip ? fix : ''; }
       const tidy = RE_STREET.exec(m[1].trim()); // drop stray marks the scan picked up after the street name
-      const addr = clean((tidy ? tidy[0] : m[1].replace(/[^A-Za-z0-9]+$/, '')) + ', ' + city[1] + ', ' + [S2, zip ? zip[1] : ''].filter(Boolean).join(' '));
+      const addr = clean([(tidy ? tidy[0] : m[1].replace(/[^A-Za-z0-9]+$/, '')), city ? city[1] : '', [S2, zip ? zip[1] : ''].filter(Boolean).join(' ')].filter(Boolean).join(', '));
       out.set(key(addr), { addr, score: 6 - m.index / 1e6 });
     }
     RE_FULL.lastIndex = 0; while ((m = RE_FULL.exec(t))) take(m, 1);
