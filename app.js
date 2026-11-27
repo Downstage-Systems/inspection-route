@@ -20,7 +20,7 @@ const ICON = {
 };
 const icon = name => { const s = el('span'); s.innerHTML = ICON[name]; return s.firstChild; };
 
-const DEF = { stops: [], start: { mode: 'gps', addr: '' }, end: { mode: 'best', addr: '' }, home: '', area: '', maps: 'auto', mins: 30, depart: '', route: null, cities: [], log: [] };
+const DEF = { stops: [], start: { mode: 'gps', addr: '' }, end: { mode: 'best', addr: '' }, home: '', area: '', maps: 'auto', mins: 30, depart: '', route: null, cities: [], routes: [], log: [] };
 let S = Object.assign({}, DEF, LS.get('ir.state', {}));
 let GEO = LS.get('ir.geo', {});
 let geom = null, busy = false, editing = null, map = null, layer = null;
@@ -28,12 +28,29 @@ const save = () => LS.set('ir.state', S);
 const uid = () => Math.random().toString(36).slice(2, 9);
 
 function say(msg, bad) { const s = $('#status'); s.textContent = msg || ''; s.className = bad ? 'bad' : ''; }
-function changed() { S.route = null; geom = null; save(); render(); }
+// The app plans the best route by itself after every change; the person only adjusts if they want to.
+let wantPlan = false, apTimer = 0;
+function queuePlan(ms) { wantPlan = true; clearTimeout(apTimer); apTimer = setTimeout(autoPlan, ms || 700); }
+function autoPlan() {
+  if (!wantPlan) return;
+  if (busy || reading || locating || document.querySelector('dialog[open]') || S.stops.some(s => s.status === 'pending')) { clearTimeout(apTimer); apTimer = setTimeout(autoPlan, 800); return; }
+  wantPlan = false; if (S.stops.some(inTrip)) plan(true, true);
+}
+function changed() { S.route = null; geom = null; save(); render(); queuePlan(); }
 // City routes: with cities picked, only their stops are planned; the rest wait on the list.
 const tcase = c => c.toLowerCase().replace(/\b[a-z]/g, x => x.toUpperCase());
 const cityFromAddr = a => { const m = /,\s*([A-Za-z][A-Za-z .'-]+?),\s*(?:[A-Z]{2}\b|\d{5})/.exec(a || ''); return m ? tcase(m[1].trim()) : ''; };
 const cityOf = s => s.city || 'Other';
-const inTrip = s => s.status === 'ok' && (!S.cities.length || S.cities.includes(cityOf(s)));
+// Custom routes: each stop can be put on Route 1, 2, 3…; with a route picked, only its stops are planned.
+const inTrip = s => s.status === 'ok' && s.rt !== -1 && (S.routes.length ? S.routes.includes(s.rt || 0) : (!S.cities.length || S.cities.includes(cityOf(s))));
+// Pages no address could be read from, each kept with a small picture so it is clear which sheet it was.
+let MISS = LS.get('ir.miss', []);
+const saveMiss = () => { MISS = MISS.slice(-20); LS.set('ir.miss', MISS); };
+function addMiss(name, cv) {
+  let img = '';
+  try { if (cv) { const k = Math.min(1, 800 / cv.width), c = el('canvas', { width: Math.round(cv.width * k), height: Math.round(cv.height * k) }); c.getContext('2d').drawImage(cv, 0, 0, c.width, c.height); img = c.toDataURL('image/jpeg', 0.55); } } catch (e) {}
+  MISS.push({ id: uid(), name, img }); saveMiss();
+}
 let lastTot = null;
 
 /* ---------- finding places ---------- */
@@ -115,13 +132,13 @@ async function pdfPages(file) {
   for (let p = 1; p <= Math.min(doc.numPages, 40); p++) {
     say('Reading ' + file.name + ', page ' + p + ' of ' + doc.numPages + '…');
     const page = await doc.getPage(p), tc = await page.getTextContent();
-    let text = tc.items.map(i => i.str + (i.hasEOL ? '\n' : ' ')).join('');
+    let text = tc.items.map(i => i.str + (i.hasEOL ? '\n' : ' ')).join(''), cv = null;
     if (text.replace(/\s/g, '').length < 40) { // a scan: no text inside, so read the picture
       const vp = page.getViewport({ scale: 2 }), c = el('canvas', { width: vp.width, height: vp.height });
       await page.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
-      text = await ocr(c, file.name + ' p' + p);
+      text = await ocr(c, file.name + ' p' + p); cv = c;
     }
-    out.push(text);
+    out.push({ text, cv, page, name: doc.numPages > 1 ? file.name + ', page ' + p : file.name });
   }
   return out;
 }
@@ -129,7 +146,7 @@ function addStop(addr, o) {
   const k = Core.key(addr);
   if (S.home && Core.key(S.home) === k) return null;
   const same = S.stops.find(s => Core.key(s.addr) === k); if (same) return same;
-  const s = Object.assign({ id: uid(), addr: Core.clean(addr), label: '', kind: 'insp', pin: 'any', mins: S.mins, status: 'pending', done: false, src: '', alts: [] }, o || {});
+  const s = Object.assign({ id: uid(), addr: Core.clean(addr), label: '', kind: 'insp', pin: 'any', mins: S.mins, status: 'pending', done: false, src: '', alts: [], rt: 0 }, o || {});
   S.stops.push(s); return s;
 }
 const queue = []; let reading = false, tally = { added: 0, missed: [] };
@@ -144,27 +161,30 @@ async function readOne(f) {
     }
     return;
   }
-  const pages = isPdf ? await pdfPages(f) : [await ocr(await imageCanvas(f), f.name)];
-  let got = 0;
-  for (const text of pages) {
-    const c = Core.findAddresses(text); if (!c.length) continue;
+  let pages;
+  if (isPdf) pages = await pdfPages(f); else { const cv = await imageCanvas(f); pages = [{ text: await ocr(cv, f.name), cv, name: f.name }]; }
+  for (const pg of pages) {
+    const text = pg.text, c = Core.findAddresses(text);
+    if (!c.length) {
+      if (!pg.cv && pg.page) try { const vp = pg.page.getViewport({ scale: 1.3 }); pg.cv = el('canvas', { width: vp.width, height: vp.height }); await pg.page.render({ canvasContext: pg.cv.getContext('2d'), viewport: vp }).promise; } catch (e) {}
+      addMiss(pg.name, pg.cv); tally.missed.push(pg.name); continue;
+    }
     const before = S.stops.length, file = /File\s*(?:Number|No\.?|#)\s*[:;]?\s*#?\s*(\d{3,})/i.exec(text);
     addStop(c[0].addr, { src: f.name, label: file ? 'File ' + file[1] : '', alts: c.slice(1, 5).map(x => x.addr) });
-    got++; if (S.stops.length > before) tally.added++;
+    if (S.stops.length > before) tally.added++;
   }
-  if (!got) tally.missed.push(f.name);
 }
 async function drain() {
   reading = true; tally = { added: 0, missed: [] }; render();
   while (queue.length) {
     const f = queue.shift();
-    try { await readOne(f); } catch (e) { tally.missed.push(f.name); console.warn(e); }
+    try { await readOne(f); } catch (e) { tally.missed.push(f.name); addMiss(f.name, null); console.warn(e); }
     S.route = null; geom = null; save(); render(); locateAll();
   }
-  reading = false; render();
+  reading = false; render(); queuePlan(300);
   await locateAll(); while (locating) await new Promise(r => setTimeout(r, 300));
   const { added, missed } = tally;
-  if (missed.length) say('No address found in ' + missed.join(', ') + '. Use Type a stop for ' + (missed.length > 1 ? 'those.' : 'that one.'), true);
+  if (missed.length) say('No address read on ' + missed.length + ' page' + (missed.length > 1 ? 's' : '') + '. ' + (missed.length > 1 ? 'They are' : 'It is') + ' at the top of the stop list with a picture.', true);
   else if (!$('#status').className) say(added ? added + ' stop' + (added > 1 ? 's' : '') + ' added.' : 'Those stops were already on the list.');
 }
 
@@ -213,14 +233,18 @@ function myLocation() {
     navigator.geolocation.getCurrentPosition(p => ok({ lat: p.coords.latitude, lon: p.coords.longitude }), no, { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 });
   });
 }
-async function endpoint(e, isStart) {
+async function endpoint(e, isStart, auto) {
   const what = isStart ? 'start' : 'finish';
   if (e.mode === 'gps') {
     try { const p = await myLocation(); return Object.assign(p, { label: 'Where you are', addr: p.lat.toFixed(6) + ',' + p.lon.toFixed(6) }); }
     catch (x) { say('Could not get your location. Choose Home or Address for the start.', true); return null; }
   }
   const addr = e.mode === 'home' ? S.home : e.addr;
-  if (!addr) { if (e.mode === 'home') { say('Type your home address first.', true); $('#homeaddr').focus(); } else say('Type the ' + what + ' address.', true); return null; }
+  if (!addr) {
+    if (auto) say(e.mode === 'home' ? 'Add your home address and the route plans itself.' : 'Add the ' + what + ' address and the route plans itself.');
+    else if (e.mode === 'home') { say('Type your home address first.', true); $('#homeaddr').focus(); } else say('Type the ' + what + ' address.', true);
+    return null;
+  }
   const hit = await geocode(addr);
   if (!hit) { say('Could not find the ' + what + ' address: ' + addr, true); return null; }
   return { lat: hit.lat, lon: hit.lon, label: e.mode === 'home' ? 'Home' : addr, addr };
@@ -239,14 +263,14 @@ async function matrix(pts) {
     } }
   return { D, M, approx };
 }
-async function plan(solve) {
+async function plan(solve, auto) {
   if (busy || reading) return;
   const ok = S.stops.filter(inTrip), rest = S.stops.filter(s => !inTrip(s)), lost = rest.filter(s => s.status === 'fail').length;
   if (!ok.length) { say('Add a stop first.', true); return; }
-  busy = true; render(); say('Working out the drive times…');
+  wantPlan = false; busy = true; render(); say('Finding the best route…');
   try {
-    const st = await endpoint(S.start, true); if (!st) return;
-    let en = null; if (S.end.mode !== 'best') { en = await endpoint(S.end, false); if (!en) return; }
+    const st = await endpoint(S.start, true, auto); if (!st) return;
+    let en = null; if (S.end.mode !== 'best') { en = await endpoint(S.end, false, auto); if (!en) return; }
     const pts = [st, ...ok, ...(en ? [en] : [])], { D, M, approx } = await matrix(pts), endIdx = en ? ok.length + 1 : null;
     const order = solve ? Core.orderStops(D, ok.map(s => s.pin), endIdx) : ok.map((_, i) => i + 1);
     let prev = 0; const legs = [];
@@ -305,14 +329,25 @@ function render() {
   if (document.activeElement !== $('#depart')) $('#depart').value = S.depart;
   $('#endhint').textContent = S.end.mode === 'best' ? 'The day ends at whichever stop makes the shortest drive.' : (S.end.mode === 'home' ? (S.home ? '' : 'Type your home address below.') : '');
 
-  const counts = {}; for (const s of S.stops) if (s.status === 'ok') counts[cityOf(s)] = (counts[cityOf(s)] || 0) + 1;
-  const names = Object.keys(counts).sort(), cityCount = names.length, cb = $('#cities');
-  S.cities = S.cities.filter(c => counts[c]);
-  cb.hidden = cityCount < 2; cb.textContent = '';
-  if (cityCount > 1) {
-    const chip = (text, on, fn) => { const b = el('button', { type: 'button', class: 'cbtn' }, text); b.setAttribute('aria-pressed', on); b.onclick = fn; cb.append(b); };
-    chip('All cities (' + S.stops.filter(s => s.status === 'ok').length + ')', !S.cities.length, () => { S.cities = []; changed(); });
-    for (const c of names) chip(c + ' (' + counts[c] + ')', S.cities.includes(c), () => { S.cities = S.cities.includes(c) ? S.cities.filter(x => x !== c) : [...S.cities, c]; changed(); });
+  const counts = {}, rc = {}; for (const s of S.stops) if (s.status === 'ok') { counts[cityOf(s)] = (counts[cityOf(s)] || 0) + 1; if (s.rt > 0) rc[s.rt] = (rc[s.rt] || 0) + 1; }
+  const names = Object.keys(counts).sort(), cityCount = names.length, rts = Object.keys(rc).map(Number).sort((a, b) => a - b), cb = $('#cities');
+  S.cities = S.cities.filter(c => counts[c]); S.routes = S.routes.filter(r => rc[r]);
+  const maxRt = Math.min(12, Math.max(3, (rts[rts.length - 1] || 0) + 1));
+  const okCount = S.stops.filter(s => s.status === 'ok').length;
+  cb.hidden = cityCount < 2 && !rts.length && okCount < 4; cb.textContent = '';
+  if (!cb.hidden) {
+    const chip = (text, on, fn, cls) => { const b = el('button', { type: 'button', class: 'cbtn ' + (cls || '') }, text); b.setAttribute('aria-pressed', on); b.onclick = fn; cb.append(b); };
+    chip('All stops (' + okCount + ')', !S.cities.length && !S.routes.length, () => { S.cities = []; S.routes = []; changed(); });
+    for (const r of rts) chip('Route ' + r + ' (' + rc[r] + ')', S.routes.includes(r), () => { S.cities = []; S.routes = S.routes.includes(r) ? S.routes.filter(x => x !== r) : [...S.routes, r]; changed(); }, 'rt');
+    if (cityCount > 1) for (const c of names) chip(c + ' (' + counts[c] + ')', !S.routes.length && S.cities.includes(c), () => { S.routes = []; S.cities = S.cities.includes(c) ? S.cities.filter(x => x !== c) : [...S.cities, c]; changed(); });
+  }
+  if (okCount >= 4) { const b = el('button', { type: 'button', class: 'cbtn sug' }, 'Suggest routes'); b.onclick = openSuggest; cb.append(b); }
+  const mb = $('#misses'); mb.textContent = ''; mb.hidden = !MISS.length;
+  for (const m of MISS) {
+    const pic = m.img ? el('img', { src: m.img, alt: 'The page that could not be read' }) : el('div', { class: 'nopic' }, '?');
+    const type = el('button', { type: 'button', class: 'btn go' }, 'Type address'), drop = el('button', { type: 'button', class: 'btn' }, 'Dismiss');
+    type.onclick = pic.onclick = () => openStop(null, null, m); drop.onclick = () => { MISS = MISS.filter(x => x !== m); saveMiss(); render(); };
+    mb.append(el('div', { class: 'miss' }, pic, el('div', { class: 'body' }, el('div', { class: 'name' }, m.name), el('div', { class: 'addr' }, 'No address could be read on this page.'), el('div', { class: 'dlgacts' }, type, drop))));
   }
   const list = $('#stops'); list.textContent = '';
   let t = new Date(); if (S.depart) { const [h, m] = S.depart.split(':'); t.setHours(+h, +m, 0, 0); }
@@ -323,11 +358,16 @@ function render() {
     let meta = '';
     if (s.status === 'pending') meta = 'Finding it on the map…';
     else if (s.status === 'fail') meta = 'Address not found. Tap the pencil to fix it.';
+    else if (s.rt === -1) meta = 'Skipped today';
     else if (!on) meta = 'Not on this trip';
     else if (leg) { t = new Date(t.getTime() + leg.dur * 1000); drive += leg.dur; dist += leg.dist; there += s.mins * 60;
       meta = Core.fmtDur(leg.dur) + ' drive · ' + Core.fmtDist(leg.dist) + ' · arrive ' + clock(t); t = new Date(t.getTime() + s.mins * 60000); }
     const chips = el('div', { class: 'chips' });
-    if (S.cities.length !== 1 && s.city && cityCount > 1) chips.append(el('span', { class: 'chip' }, s.city));
+    if (s.status === 'ok') { const sel = el('select', { class: 'rsel', title: 'Put this stop on a route' }); sel.setAttribute('aria-label', 'Route for this stop');
+      for (let r = 0; r <= Math.max(maxRt, s.rt || 0); r++) sel.append(el('option', { value: String(r), selected: (s.rt || 0) === r }, r ? 'Route ' + r : 'No route'));
+      sel.append(el('option', { value: '-1', selected: s.rt === -1 }, 'Skip today'));
+      sel.onchange = () => { s.rt = +sel.value; changed(); }; chips.append(sel); }
+    if ((S.cities.length !== 1 || S.routes.length) && s.city && cityCount > 1) chips.append(el('span', { class: 'chip' }, s.city));
     if (s.kind === 'extra') chips.append(el('span', { class: 'chip warn' }, 'Other stop'));
     if (s.pin !== 'any') chips.append(el('span', { class: 'chip' }, s.pin === 'first' ? 'First' : 'Last'));
     if (s.src && !/\d{5}/.test(s.addr) && !/,/.test(s.addr)) chips.append(el('span', { class: 'chip bad' }, 'No city read: check'));
@@ -363,7 +403,7 @@ function render() {
   $('#donebtn').hidden = !S.route; $('#clearbtn').hidden = !S.stops.length; $('#logbtn').hidden = !S.log.length;
   const w = wholeLink(); $('#wholebtn').hidden = !w; if (w) $('#wholebtn').href = w;
   const pb = $('#planbtn'); pb.disabled = busy || reading || !S.stops.some(inTrip);
-  pb.textContent = reading ? 'Reading pages…' : busy ? 'Working…' : (S.route ? 'Plan again' : 'Plan best route');
+  pb.textContent = reading ? 'Reading pages…' : busy ? 'Finding the best route…' : (S.route ? 'Plan best route again' : 'Plan best route');
   drawMap();
 }
 function move(i, d) { const j = i + d; if (j < 0 || j >= S.stops.length) return; [S.stops[i], S.stops[j]] = [S.stops[j], S.stops[i]]; const had = !!S.route; S.route = null; geom = null; save(); render(); if (had) plan(false); }
@@ -384,7 +424,9 @@ function drawMap() {
 
 /* ---------- dialogs ---------- */
 let dKind = 'insp', dPin = 'any';
-function openStop(s, preset) {
+let fromMiss = null;
+function openStop(s, preset, miss) {
+  fromMiss = miss || null; const im = $('#f_img'); im.hidden = !(miss && miss.img); im.classList.remove('big'); if (miss && miss.img) im.src = miss.img;
   editing = s || null; dKind = s ? s.kind : (preset || 'insp'); dPin = s ? s.pin : 'any';
   $('#stopdlgtitle').textContent = s ? 'Edit stop' : 'Add a stop';
   $('#f_addr').value = s ? s.addr : ''; $('#f_label').value = s ? s.label : ''; $('#f_mins').value = s ? s.mins : S.mins;
@@ -397,13 +439,14 @@ function openStop(s, preset) {
 $('#f_kind').onclick = e => { const v = e.target.dataset.v; if (!v) return; dKind = v; setSeg('#f_kind', v); if (!editing) $('#f_mins').value = v === 'extra' ? 15 : S.mins; };
 $('#f_pin').onclick = e => { const v = e.target.dataset.v; if (v) { dPin = v; setSeg('#f_pin', v); } };
 $('#f_cancel').onclick = () => $('#stopdlg').close();
+$('#f_img').onclick = e => e.target.classList.toggle('big');
 $('#f_del').onclick = () => { S.stops = S.stops.filter(x => x !== editing); $('#stopdlg').close(); changed(); say('Stop deleted.'); };
 $('#stopform').onsubmit = e => {
   e.preventDefault();
   const addr = Core.clean($('#f_addr').value); if (!addr) return;
   const o = { label: $('#f_label').value.trim(), kind: dKind, pin: dPin, mins: Math.max(0, +$('#f_mins').value || 0) };
   if (editing) { const moved = Core.key(addr) !== Core.key(editing.addr); Object.assign(editing, o, { addr }); if (moved || editing.status === 'fail') { editing.status = 'pending'; delete editing.lat; delete editing.lon; } }
-  else { const s = addStop(addr, o); if (s) Object.assign(s, o); else say('That is your home address: choose Home under Finish at.', true); }
+  else { const s = addStop(addr, o); if (s) { Object.assign(s, o); if (fromMiss) { s.src = fromMiss.name; MISS = MISS.filter(x => x !== fromMiss); saveMiss(); } } else say('That is your home address: choose Home under Finish at.', true); }
   $('#stopdlg').close(); changed(); locateAll();
 };
 function openSettings() { $('#s_home').value = S.home; $('#s_area').value = S.area; $('#s_maps').value = S.maps; $('#s_mins').value = S.mins; $('#setdlg').showModal(); }
@@ -414,13 +457,25 @@ $('#setform').onsubmit = e => { e.preventDefault(); const home = Core.clean($('#
 function confirmBox(text, yes) { $('#confirmtext').textContent = text; $('#confirmyes').textContent = yes; const d = $('#confirmdlg'); d.returnValue = 'no'; d.showModal(); return new Promise(r => d.addEventListener('close', () => r(d.returnValue === 'yes'), { once: true })); }
 $('#clearbtn').onclick = async () => { if (await confirmBox('Remove all ' + S.stops.length + ' stops?', 'Remove all')) { S.stops = []; changed(); say('List cleared.'); } };
 
+/* ---------- suggest routes ---------- */
+function sugCount() { const n = S.stops.filter(s => s.status === 'ok' && s.rt !== -1).length, per = Math.max(1, Math.min(n, +$('#g_per').value || 1)), k = Math.ceil(n / per);
+  $('#g_hint').textContent = n + ' stops make ' + k + ' route' + (k > 1 ? 's' : '') + ' of up to ' + per + ', grouped by area.'; return per; }
+function openSuggest() { const n = S.stops.filter(s => s.status === 'ok' && s.rt !== -1).length; $('#g_per').value = Math.ceil(n / 2); $('#g_per').max = n; sugCount(); $('#sugdlg').showModal(); }
+$('#g_per').oninput = sugCount; $('#g_cancel').onclick = () => $('#sugdlg').close();
+$('#g_clear').onclick = () => { for (const s of S.stops) s.rt = 0; S.routes = []; $('#sugdlg').close(); changed(); say('All stops are back to No route.'); };
+$('#sugform').onsubmit = e => { e.preventDefault();
+  const ok = S.stops.filter(s => s.status === 'ok' && s.rt !== -1), r = Core.splitRoutes(ok, sugCount()); ok.forEach((s, i) => { s.rt = r[i]; });
+  S.cities = []; S.routes = []; $('#sugdlg').close(); changed();
+  const k = Math.max(...r); say(k + ' route' + (k > 1 ? 's' : '') + ' suggested. Tap a route, then Plan best route.'); };
+
 /* ---------- trip done, past trips ---------- */
 $('#donebtn').onclick = async () => {
   const trip = S.stops.filter(inTrip); if (!S.route || !trip.length || !lastTot) return;
   const miles = +(lastTot.dist / 1609.344).toFixed(1);
   if (!(await confirmBox('Mark this trip done? Its ' + trip.length + ' stop' + (trip.length > 1 ? 's come' : ' comes') + ' off the list and the trip is saved under Past trips.', 'Trip done'))) return;
-  S.log.unshift({ t: Date.now(), n: trip.length, mi: miles, min: Math.round(lastTot.drive / 60), cities: [...new Set(trip.map(s => s.city).filter(Boolean))], addrs: trip.map(s => (s.label ? s.label + ': ' : '') + s.addr) });
-  S.stops = S.stops.filter(s => !inTrip(s)); S.cities = []; changed();
+  S.log.unshift({ t: Date.now(), n: trip.length, mi: miles, min: Math.round(lastTot.drive / 60), cities: [...new Set(trip.map(s => s.city).filter(Boolean))], routes: S.routes.slice().sort(), addrs: trip.map(s => (s.label ? s.label + ': ' : '') + s.addr) });
+  S.stops = S.stops.filter(s => !inTrip(s)); for (const s of S.stops) if (s.rt === -1) s.rt = 0; // skipped stops are back on for the next trip
+  S.cities = []; S.routes = []; changed();
   say('Trip saved: ' + trip.length + ' stop' + (trip.length > 1 ? 's' : '') + ', ' + miles.toFixed(1) + ' miles.');
 };
 function drawLog() {
@@ -430,7 +485,7 @@ function drawLog() {
     const x = el('button', { type: 'button', class: 'btn danger', title: 'Remove this trip' }, 'Remove'); x.onclick = () => { S.log = S.log.filter(o => o !== e); save(); drawLog(); render(); };
     const det = el('details', {}, el('summary', {}, e.n + ' stop' + (e.n > 1 ? 's' : '') + ' · ' + e.mi.toFixed(1) + ' miles · ' + Core.fmtDur(e.min * 60)));
     for (const a of e.addrs || []) det.append(el('div', { class: 'addr' }, a));
-    box.append(el('div', { class: 'logrow' }, el('div', { class: 'body' }, el('div', { class: 'name' }, d + (e.cities && e.cities.length ? ' · ' + e.cities.join(', ') : '')), det), x));
+    box.append(el('div', { class: 'logrow' }, el('div', { class: 'body' }, el('div', { class: 'name' }, d + (e.routes && e.routes.length ? ' · Route ' + e.routes.join(' + ') : '') + (e.cities && e.cities.length ? ' · ' + e.cities.join(', ') : '')), det), x));
   }
   $('#logtotal').textContent = S.log.length ? S.log.length + ' trip' + (S.log.length > 1 ? 's' : '') + ' · ' + tot.toFixed(1) + ' miles in all' : 'No past trips yet.';
 }
@@ -459,7 +514,7 @@ async function loadShared() {
   history.replaceState(null, '', location.pathname + location.search);
   if (S.stops.length && !(await confirmBox('Open the route that was sent? It replaces the ' + S.stops.length + ' stops on this device.', 'Open it'))) return;
   S.start = p.st; S.end = p.en; S.depart = p.d || ''; if (p.h && !S.home) S.home = p.h; S.route = p.r || null;
-  S.stops = p.s.map(a => ({ id: uid(), addr: a[0], label: a[1], lat: a[2], lon: a[3], kind: a[4] ? 'extra' : 'insp', pin: a[5], mins: a[6], done: !!a[7], status: 'ok', src: '', alts: [], city: cityFromAddr(a[0]) })); S.cities = [];
+  S.stops = p.s.map(a => ({ id: uid(), addr: a[0], label: a[1], lat: a[2], lon: a[3], kind: a[4] ? 'extra' : 'insp', pin: a[5], mins: a[6], done: !!a[7], status: 'ok', src: '', alts: [], city: cityFromAddr(a[0]), rt: 0 })); S.cities = []; S.routes = [];
   save(); render(); say('Route loaded: ' + S.stops.length + ' stops.');
 }
 

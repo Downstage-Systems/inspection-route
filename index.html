@@ -59,6 +59,17 @@ input[type=text],input[type=time],input[type=number],select{width:100%;height:44
 .stop{display:grid;grid-template-columns:36px 1fr;gap:10px;border:1.5px solid var(--line);border-radius:var(--r);padding:10px;background:var(--panel)}
 .stop.done,.stop.off{opacity:.55}
 .stop.off .badge{background:var(--done)}
+.rsel{height:34px;width:auto;border-radius:99px;padding:0 8px;font-size:13px;background:var(--soft);border:1.5px solid var(--line)}
+.cbtn.rt{border-style:dashed}
+.cbtn.sug{background:var(--soft);border-color:var(--accent);color:var(--accent);font-weight:600}
+#misses{display:grid;gap:8px}
+.miss{display:grid;grid-template-columns:76px minmax(0,1fr);gap:10px;border:1.5px solid var(--bad);border-radius:var(--r);padding:10px}
+.miss img,.miss .nopic{width:76px;height:100px;object-fit:cover;object-position:top;border-radius:8px;border:1px solid var(--line);cursor:pointer;background:var(--soft);display:grid;place-items:center;font-size:28px;color:var(--muted)}
+.miss .dlgacts{justify-content:flex-start;margin-top:4px}
+#f_imgbox{max-height:42vh;overflow:auto;border-radius:10px}
+#f_imgbox:has(img[hidden]){display:none}
+#f_img{display:block;width:100%;cursor:zoom-in}
+#f_img.big{width:230%;max-width:none;cursor:zoom-out}
 .cities{display:flex;flex-wrap:wrap;gap:6px}
 .cbtn{height:40px;padding:0 12px;border-radius:99px;border:1.5px solid var(--line);background:var(--panel);cursor:pointer}
 .cbtn[aria-pressed=true]{background:var(--accent);color:var(--accent-ink);border-color:var(--accent);font-weight:600}
@@ -72,7 +83,7 @@ input[type=text],input[type=time],input[type=number],select{width:100%;height:44
 .stop .name{font-weight:650;overflow-wrap:anywhere}
 .stop .addr{color:var(--muted);font-size:13px;overflow-wrap:anywhere}
 .stop .meta{font-size:13px;font-variant-numeric:tabular-nums;min-height:18px}
-.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chips{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
 .chip{font-size:11px;text-transform:uppercase;letter-spacing:.06em;border:1px solid var(--line);border-radius:99px;padding:2px 8px;color:var(--muted)}
 .chip.bad{color:var(--bad);border-color:var(--bad)} .chip.warn{color:var(--warn);border-color:var(--warn)}
 .acts{grid-column:1/-1;display:grid;grid-template-columns:minmax(0,1fr) repeat(4,42px);gap:6px}
@@ -156,6 +167,7 @@ dialog h3{margin:0;font-size:17px}
       <button class="tile" type="button" id="typebtn"><svg viewBox="0 0 24 24" fill="none" stroke-width="2"><path d="M12 21s7-6.2 7-11.5A7 7 0 0 0 5 9.5C5 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/></svg>Type a stop</button>
     </div>
     <p class="hint" id="emptyhint">Scan pages one after another, or add photos and PDFs: the address is read off each page. On a computer you can also drop files here.</p>
+    <div id="misses" hidden></div>
     <div id="cities" class="cities" hidden></div>
     <ol id="stops"></ol>
     <div id="endrow" class="endrow" hidden></div>
@@ -187,6 +199,7 @@ dialog h3{margin:0;font-size:17px}
 
 <dialog id="stopdlg"><form method="dialog" id="stopform">
   <h3 id="stopdlgtitle">Stop</h3>
+  <div id="f_imgbox"><img id="f_img" alt="The scanned page" hidden></div>
   <div class="row"><label for="f_addr">Address</label><input type="text" id="f_addr" autocomplete="off" required></div>
   <div class="alts" id="f_alts"></div>
   <div class="row"><label for="f_label">Name (optional)</label><input type="text" id="f_label" autocomplete="off" placeholder="Smith inspection, lunch, gas"></div>
@@ -207,7 +220,7 @@ dialog h3{margin:0;font-size:17px}
   <div class="row"><label for="s_maps">Navigation opens in</label><select id="s_maps">
     <option value="auto">This device's default maps app</option><option value="google">Google Maps</option><option value="waze">Waze</option><option value="apple">Apple Maps</option></select></div>
   <div class="row"><label for="s_mins">Minutes per inspection</label><input type="number" id="s_mins" min="0" max="600" inputmode="numeric"></div>
-  <p class="hint">Version 6</p>
+  <p class="hint">Version 7</p>
   <div class="dlgacts"><button class="btn" type="button" id="s_cancel">Cancel</button><button class="btn go" type="submit">Save</button></div>
 </form></dialog>
 
@@ -217,6 +230,14 @@ dialog h3{margin:0;font-size:17px}
   <p class="hint" id="sharehint">Point the phone camera at the code. The route opens with every stop and its navigate button.</p>
   <input type="text" id="sharelink" readonly>
   <div class="dlgacts"><button class="btn" type="button" id="copybtn">Copy link</button><button class="btn go" type="submit">Done</button></div>
+</form></dialog>
+
+<dialog id="sugdlg"><form method="dialog" id="sugform">
+  <h3>Suggest routes</h3>
+  <div class="row"><label for="g_per">Stops per route (at most)</label><input type="number" id="g_per" min="1" inputmode="numeric" required></div>
+  <p class="hint" id="g_hint"></p>
+  <div class="dlgacts"><button class="btn" type="button" id="g_clear">Clear routes</button><span class="sp"></span>
+    <button class="btn" type="button" id="g_cancel">Cancel</button><button class="btn go" type="submit">Suggest</button></div>
 </form></dialog>
 
 <dialog id="logdlg"><form method="dialog">
@@ -232,7 +253,7 @@ dialog h3{margin:0;font-size:17px}
 </form></dialog>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
-<script src="core.js?v=6"></script>
-<script src="app.js?v=6"></script>
+<script src="core.js?v=7"></script>
+<script src="app.js?v=7"></script>
 </body>
 </html>

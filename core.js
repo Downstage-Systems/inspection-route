@@ -129,9 +129,30 @@
     const h = Math.sin(dLat / 2) ** 2 + Math.cos(r(a.lat)) * Math.cos(r(b.lat)) * Math.sin(dLon / 2) ** 2;
     return 2 * R * Math.asin(Math.sqrt(h));
   }
+  // Split stops into routes of at most `per` stops each, keeping neighbours together. Returns a route number per stop.
+  function splitRoutes(pts, per) {
+    const n = pts.length; per = Math.max(1, Math.min(per | 0, n));
+    const k = Math.ceil(n / per); if (k <= 1) return pts.map(() => 1);
+    const lat0 = pts.reduce((a, p) => a + p.lat, 0) / n * Math.PI / 180;
+    const X = pts.map(p => [p.lon * Math.cos(lat0) * 111.3, p.lat * 110.6]);
+    const d2 = (a, b) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2;
+    const mean = [X.reduce((a, x) => a + x[0], 0) / n, X.reduce((a, x) => a + x[1], 0) / n];
+    let cents = [X.reduce((b, x) => d2(x, mean) > d2(b, mean) ? x : b, X[0])];
+    while (cents.length < k) cents.push(X.reduce((b, x) => Math.min(...cents.map(c => d2(x, c))) > Math.min(...cents.map(c => d2(b, c))) ? x : b, X[0]));
+    let asg = [];
+    for (let it = 0; it < 15; it++) {
+      const cnt = new Array(k).fill(0); asg = new Array(n).fill(-1);
+      const pref = X.map(x => cents.map((c, j) => [d2(x, c), j]).sort((a, b) => a[0] - b[0]));
+      const order = X.map((_, i) => i).sort((a, b) => (pref[b][1][0] - pref[b][0][0]) - (pref[a][1][0] - pref[a][0][0])); // most to lose goes first
+      for (const i of order) for (const [, j] of pref[i]) if (cnt[j] < per) { asg[i] = j; cnt[j]++; break; }
+      cents = cents.map((c, j) => { const m = X.filter((_, i) => asg[i] === j); return m.length ? [m.reduce((a, x) => a + x[0], 0) / m.length, m.reduce((a, x) => a + x[1], 0) / m.length] : c; });
+    }
+    const used = [...new Set(asg)].sort((a, b) => a - b);
+    return asg.map(a => used.indexOf(a) + 1);
+  }
   const fmtDur = s => { const m = Math.round(s / 60); return m < 60 ? m + ' min' : Math.floor(m / 60) + ' h ' + (m % 60) + ' min'; };
   const fmtDist = m => { const mi = m / 1609.344; return (mi < 10 ? mi.toFixed(1) : Math.round(mi)) + ' mi'; };
 
-  const api = { findAddresses, optPath, orderStops, haversine, fmtDur, fmtDist, key, clean };
+  const api = { splitRoutes, findAddresses, optPath, orderStops, haversine, fmtDur, fmtDist, key, clean };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Core = api;
 })(typeof self !== 'undefined' ? self : this);
