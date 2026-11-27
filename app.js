@@ -113,38 +113,62 @@ function addStop(addr, o) {
   const s = Object.assign({ id: uid(), addr: Core.clean(addr), label: '', kind: 'insp', pin: 'any', mins: S.mins, status: 'pending', done: false, src: '', alts: [] }, o || {});
   S.stops.push(s); return s;
 }
-async function importFiles(list) {
-  const files = [...list]; if (!files.length || busy) return;
-  busy = true; render();
-  let added = 0; const missed = [];
-  for (const f of files) {
-    try {
-      say('Reading ' + f.name + '…');
-      const isPdf = /pdf$/i.test(f.type) || /\.pdf$/i.test(f.name), isText = /^text\//.test(f.type) || /\.(txt|csv)$/i.test(f.name);
-      if (isText) {
-        for (const line of (await f.text()).split(/\n/)) {
-          const c = Core.findAddresses(line)[0], a = c ? c.addr : (/\d/.test(line) && line.trim().length > 8 ? line.replace(/"/g, '').trim() : '');
-          if (a && addStop(a, { src: f.name })) added++;
-        }
-        continue;
-      }
-      const pages = isPdf ? await pdfPages(f) : [await ocr(await imageCanvas(f), f.name)];
-      let got = 0;
-      for (const text of pages) {
-        const c = Core.findAddresses(text); if (!c.length) continue;
-        const before = S.stops.length;
-        addStop(c[0].addr, { src: f.name, alts: c.slice(1, 5).map(x => x.addr) });
-        got++; if (S.stops.length > before) added++;
-      }
-      if (!got) missed.push(f.name);
-    } catch (e) { missed.push(f.name); console.warn(e); }
-    save(); render();
+const queue = []; let reading = false, tally = { added: 0, missed: [] };
+function importFiles(list) { const f = [...list]; if (!f.length) return; queue.push(...f); if (!reading) drain(); }
+async function readOne(f) {
+  say('Reading ' + f.name + (queue.length ? ' (' + queue.length + ' more waiting)…' : '…'));
+  const isPdf = /pdf$/i.test(f.type) || /\.pdf$/i.test(f.name), isText = /^text\//.test(f.type) || /\.(txt|csv)$/i.test(f.name);
+  if (isText) {
+    for (const line of (await f.text()).split(/\n/)) {
+      const c = Core.findAddresses(line)[0], a = c ? c.addr : (/\d/.test(line) && line.trim().length > 8 ? line.replace(/"/g, '').trim() : '');
+      if (a && addStop(a, { src: f.name })) tally.added++;
+    }
+    return;
   }
-  busy = false; changed();
-  await locateAll();
+  const pages = isPdf ? await pdfPages(f) : [await ocr(await imageCanvas(f), f.name)];
+  let got = 0;
+  for (const text of pages) {
+    const c = Core.findAddresses(text); if (!c.length) continue;
+    const before = S.stops.length, file = /File\s*(?:Number|No\.?|#)\s*[:;]?\s*#?\s*(\d{3,})/i.exec(text);
+    addStop(c[0].addr, { src: f.name, label: file ? 'File ' + file[1] : '', alts: c.slice(1, 5).map(x => x.addr) });
+    got++; if (S.stops.length > before) tally.added++;
+  }
+  if (!got) tally.missed.push(f.name);
+}
+async function drain() {
+  reading = true; tally = { added: 0, missed: [] }; render();
+  while (queue.length) {
+    const f = queue.shift();
+    try { await readOne(f); } catch (e) { tally.missed.push(f.name); console.warn(e); }
+    S.route = null; geom = null; save(); render(); locateAll();
+  }
+  reading = false; render();
+  await locateAll(); while (locating) await new Promise(r => setTimeout(r, 300));
+  const { added, missed } = tally;
   if (missed.length) say('No address found in ' + missed.join(', ') + '. Use Type a stop for ' + (missed.length > 1 ? 'those.' : 'that one.'), true);
   else if (!$('#status').className) say(added ? added + ' stop' + (added > 1 ? 's' : '') + ' added.' : 'Those stops were already on the list.');
 }
+
+/* ---------- scanning page after page ---------- */
+let camStream = null, camCount = 0, scanNo = 0;
+async function openCam() {
+  const md = navigator.mediaDevices;
+  try { if (!md || !md.getUserMedia) throw 0; camStream = await md.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 3840 }, height: { ideal: 2160 } } }); }
+  catch (e) { say('The camera is not open to this page. Allow it, or use Add files.', true); $('#cam').click(); return; }
+  camCount = 0; $('#camcount').textContent = 'No pages yet';
+  const v = $('#camvideo'); v.srcObject = camStream; $('#camdlg').showModal(); v.play().catch(() => {});
+}
+async function shoot() {
+  const v = $('#camvideo'), b = $('#shutter'); if (!camStream || !v.videoWidth) return;
+  b.disabled = true; v.classList.add('flash'); let blob = null;
+  try { if (self.ImageCapture) blob = await new ImageCapture(camStream.getVideoTracks()[0]).takePhoto(); } catch (e) {}
+  if (!blob) { const c = el('canvas', { width: v.videoWidth, height: v.videoHeight }); c.getContext('2d').drawImage(v, 0, 0); blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.92)); }
+  camCount++; $('#camcount').textContent = camCount + ' page' + (camCount > 1 ? 's' : '') + ' scanned';
+  importFiles([new File([blob], 'Scan ' + (++scanNo) + '.jpg', { type: 'image/jpeg' })]);
+  setTimeout(() => { v.classList.remove('flash'); b.disabled = false; }, 250);
+}
+$('#scanbtn').onclick = openCam; $('#shutter').onclick = shoot; $('#camdone').onclick = () => $('#camdlg').close();
+$('#camdlg').addEventListener('close', () => { if (camStream) camStream.getTracks().forEach(t => t.stop()); camStream = null; $('#camvideo').srcObject = null; });
 
 /* ---------- planning ---------- */
 function myLocation() {
@@ -180,7 +204,7 @@ async function matrix(pts) {
   return { D, M, approx };
 }
 async function plan(solve) {
-  if (busy) return;
+  if (busy || reading) return;
   const ok = S.stops.filter(s => s.status === 'ok'), rest = S.stops.filter(s => s.status !== 'ok');
   if (!ok.length) { say('Add a stop first.', true); return; }
   busy = true; render(); say('Working out the drive times…');
@@ -280,13 +304,16 @@ function render() {
     if (S.route.endLeg) { const e = S.route.endLeg; t = new Date(t.getTime() + e.dur * 1000); drive += e.dur; dist += e.dist;
       er.append(el('span', {}, 'Finish: ' + S.route.end.label), el('span', {}, Core.fmtDur(e.dur) + ' · ' + clock(t))); }
     else er.append(el('span', {}, 'Finish at the last stop'), el('span', {}, 'done ' + clock(t)));
-    tot.append(el('span', { class: 'total' }, Core.fmtDur(drive) + ' driving'), el('span', { class: 'total' }, Core.fmtDist(dist)));
+    const miles = (dist / 1609.344).toFixed(1) + ' miles';
+    tot.append(el('span', { class: 'total' }, 'Total: ' + miles), el('span', { class: 'total' }, Core.fmtDur(drive) + ' driving'));
+    $('#sum').textContent = n + ' stop' + (n > 1 ? 's' : '') + ' · ' + miles + ' · ' + Core.fmtDur(drive) + ' driving';
     tot.title = 'Plus ' + Core.fmtDur(there) + ' at the stops';
   }
+  $('#sum').hidden = !S.route;
   $('#listacts').hidden = !S.stops.length;
   const w = wholeLink(); $('#wholebtn').hidden = !w; if (w) $('#wholebtn').href = w;
-  const pb = $('#planbtn'); pb.disabled = busy || !S.stops.some(s => s.status === 'ok');
-  pb.textContent = busy ? 'Working…' : (S.route ? 'Plan again' : 'Plan best route');
+  const pb = $('#planbtn'); pb.disabled = busy || reading || !S.stops.some(s => s.status === 'ok');
+  pb.textContent = reading ? 'Reading pages…' : busy ? 'Working…' : (S.route ? 'Plan again' : 'Plan best route');
   drawMap();
 }
 function move(i, d) { const j = i + d; if (j < 0 || j >= S.stops.length) return; [S.stops[i], S.stops[j]] = [S.stops[j], S.stops[i]]; const had = !!S.route; S.route = null; geom = null; save(); render(); if (had) plan(false); }

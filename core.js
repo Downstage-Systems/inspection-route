@@ -44,6 +44,18 @@
       out.set(k, { addr, score: score - m.index / 1e6 });
     };
     let m;
+    // Forms that print the parts as separate fields: "Address: 3225 Arlington Cir / City: Davenport  State: IA  ZIP: 52803".
+    const reA = /\bAddress\s*[:;]\s*(\d[^,]{3,60}?)\s*(?=,|$)/gi;
+    while ((m = reA.exec(t))) {
+      const tail = t.slice(m.index + m[0].length, m.index + m[0].length + 240);
+      const city = /\bCity\s*[:;]\s*([A-Za-z][A-Za-z .'-]{1,28}?)\s*(?=,|\s+(?:State|ZIP|County)\b|$)/i.exec(tail);
+      const st = /\bState\s*[:;]\s*([A-Za-z]{2})\b/i.exec(tail), zip = /\bZIP(?:\s*Code)?\s*[:;]?\s*(\d{5})(?!\d)/i.exec(tail);
+      if (!city || !(st || zip)) continue;
+      const S2 = st && STATES.has(st[1].toUpperCase()) ? st[1].toUpperCase() : '';
+      const tidy = RE_STREET.exec(m[1].trim()); // drop stray marks the scan picked up after the street name
+      const addr = clean((tidy ? tidy[0] : m[1].replace(/[^A-Za-z0-9]+$/, '')) + ', ' + city[1] + ', ' + [S2, zip ? zip[1] : ''].filter(Boolean).join(' '));
+      out.set(key(addr), { addr, score: 6 - m.index / 1e6 });
+    }
     RE_FULL.lastIndex = 0; while ((m = RE_FULL.exec(t))) take(m, 1);
     RE_LOOSE.lastIndex = 0; while ((m = RE_LOOSE.exec(t))) take(m, 2);
     return [...out.values()].sort((a, b) => b.score - a.score);
