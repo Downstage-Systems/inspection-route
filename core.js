@@ -4,7 +4,7 @@
   const SUF = 'Street|St|Avenue|Ave|Av|Road|Rd|Drive|Dr|Lane|Ln|Boulevard|Blvd|Court|Ct|Way|Place|Pl|Circle|Cir|Parkway|Pkwy|Terrace|Ter|Trail|Trl|Highway|Hwy|Loop|Run|Path|Point|Pt|Square|Sq|Crescent|Cres|Alley|Aly|Row|Pike|Ridge|Crossing|Xing|Close|Broadway';
   const DIR = '(?:NE|NW|SE|SW|N|S|E|W|North|South|East|West)\\.?';
   const UNIT = '(?:[,\\s]+(?:Apt|Apartment|Unit|Ste|Suite|Bldg|Lot|#)\\.?\\s*#?\\s*[A-Za-z0-9-]+)?';
-  const NUM = '(?<![\\w#-])\\d{1,6}[A-Za-z]?';
+  const NUM = '\\b\\d{1,6}[A-Za-z]?'; // no look-behind: older iPhones cannot parse it
   const STREET = NUM + '\\s+(?:[A-Za-z0-9.\'-]+\\s+){0,4}?(?:' + SUF + ')\\b\\.?(?:\\s+' + DIR + '(?=[\\s,]|$))?' + UNIT;
   const CITYZIP = '[,\\s]+([A-Za-z][A-Za-z .\'-]{1,28}?)[,\\s]+([A-Za-z]{2})\\.?[,\\s]+(\\d{5})(?:-\\d{4})?(?!\\d)';
   const RE_FULL = new RegExp(STREET + '(?:' + CITYZIP + ')?', 'gi');
@@ -24,6 +24,7 @@
     const t = String(text || '').replace(/[|_]/g, ' ').replace(/\r/g, '').replace(/[ \t]+/g, ' ').replace(/\s*\n\s*/g, ', ');
     const out = new Map();
     const take = (m, base) => {
+      if (m.index && /[\w#-]/.test(t[m.index - 1])) return; // part of a longer number or code
       let addr = m[0], score = base;
       const st = m[2] && m[2].toUpperCase();
       if (m[3]) {

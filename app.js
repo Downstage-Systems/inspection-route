@@ -151,23 +151,36 @@ async function drain() {
 
 /* ---------- scanning page after page ---------- */
 let camStream = null, camCount = 0, scanNo = 0;
-async function openCam() {
-  const md = navigator.mediaDevices;
-  try { if (!md || !md.getUserMedia) throw 0; camStream = await md.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 3840 }, height: { ideal: 2160 } } }); }
-  catch (e) { say('The camera is not open to this page. Allow it, or use Add files.', true); $('#cam').click(); return; }
-  camCount = 0; $('#camcount').textContent = 'No pages yet';
-  const v = $('#camvideo'); v.srcObject = camStream; $('#camdlg').showModal(); v.play().catch(() => {});
+let camNative = false;
+function openCam() {
+  const md = navigator.mediaDevices, dlg = $('#camdlg');
+  const want = { facingMode: { ideal: 'environment' }, width: { ideal: 3840 }, height: { ideal: 2160 } };
+  md.getUserMedia({ audio: false, video: want })
+    .catch(e => (e && e.name === 'OverconstrainedError') ? md.getUserMedia({ audio: false, video: true }) : Promise.reject(e))
+    .then(st => {
+      camStream = st; camCount = 0; $('#camcount').textContent = 'No pages yet';
+      const v = $('#camvideo'); v.srcObject = st; dlg.showModal(); const p = v.play(); if (p && p.catch) p.catch(() => {});
+    })
+    .catch(e => {
+      if (camStream) { camStream.getTracks().forEach(t => t.stop()); camStream = null; }
+      camNative = true;
+      say('The live camera view is not available here (' + ((e && e.name) || 'blocked') + '). Tap Scan pages again to use the phone camera.', true);
+    });
 }
 async function shoot() {
   const v = $('#camvideo'), b = $('#shutter'); if (!camStream || !v.videoWidth) return;
   b.disabled = true; v.classList.add('flash'); let blob = null;
-  try { if (self.ImageCapture) blob = await new ImageCapture(camStream.getVideoTracks()[0]).takePhoto(); } catch (e) {}
+  // Android: a full-size still when the phone gives one within 3 s, otherwise the frame on screen (also the iPhone path).
+  try { if (self.ImageCapture) blob = await Promise.race([new ImageCapture(camStream.getVideoTracks()[0]).takePhoto(), new Promise(r => setTimeout(() => r(null), 3000))]); } catch (e) {}
+  if (blob && !blob.size) blob = null;
   if (!blob) { const c = el('canvas', { width: v.videoWidth, height: v.videoHeight }); c.getContext('2d').drawImage(v, 0, 0); blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.92)); }
   camCount++; $('#camcount').textContent = camCount + ' page' + (camCount > 1 ? 's' : '') + ' scanned';
   importFiles([new File([blob], 'Scan ' + (++scanNo) + '.jpg', { type: 'image/jpeg' })]);
   setTimeout(() => { v.classList.remove('flash'); b.disabled = false; }, 250);
 }
-$('#scanbtn').onclick = openCam; $('#shutter').onclick = shoot; $('#camdone').onclick = () => $('#camdlg').close();
+// The tile is a real camera input. Where a live view works, show that instead; otherwise the tap opens the phone's own camera.
+const liveCam = () => !camNative && navigator.mediaDevices && navigator.mediaDevices.getUserMedia && $('#camdlg').showModal;
+$('#scanbtn').addEventListener('click', e => { if (liveCam()) { e.preventDefault(); openCam(); } }); $('#shutter').onclick = shoot; $('#camdone').onclick = () => $('#camdlg').close();
 $('#camdlg').addEventListener('close', () => { if (camStream) camStream.getTracks().forEach(t => t.stop()); camStream = null; $('#camvideo').srcObject = null; });
 
 /* ---------- planning ---------- */
@@ -391,6 +404,8 @@ async function loadShared() {
 }
 
 /* ---------- wiring ---------- */
+addEventListener('error', e => say('Something went wrong: ' + (e.message || 'unknown error'), true));
+addEventListener('unhandledrejection', e => say('Something went wrong: ' + ((e.reason && e.reason.message) || e.reason || 'unknown error'), true));
 $('#startseg').onclick = e => { const v = e.target.dataset.v; if (!v) return; S.start.mode = v; changed(); if (v === 'home' && !S.home) $('#homeaddr').focus(); if (v === 'addr') $('#startaddr').focus(); };
 $('#endseg').onclick = e => { const v = e.target.dataset.v; if (!v) return; S.end.mode = v; changed(); if (v === 'home' && !S.home) $('#homeaddr').focus(); if (v === 'addr') $('#endaddr').focus(); };
 $('#startaddr').onchange = e => { S.start.addr = e.target.value.trim(); changed(); };

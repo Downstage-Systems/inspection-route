@@ -23,6 +23,8 @@ body{touch-action:pan-y pinch-zoom}
 main,section,.row,.seg,.tiles,#stops{min-width:0;max-width:100%}
 .seg button,.tile{min-width:0;overflow-wrap:anywhere}
 input{min-width:0;max-width:100%}
+input[type=time]{-webkit-appearance:none;appearance:none;display:block;text-align:left}
+input[type=time]::-webkit-date-and-time-value{text-align:left;min-height:1.4em}
 body{background:var(--bg);color:var(--ink);font:15px/1.4 var(--font);-webkit-text-size-adjust:100%}
 [hidden]{display:none!important}
 button,input,select{font:inherit;color:inherit}
@@ -98,7 +100,7 @@ dialog h3{margin:0;font-size:17px}
 #qr svg{width:min(260px,100%);height:auto}
 .alts{display:flex;flex-wrap:wrap;gap:6px}
 .alts button{border:1px solid var(--line);background:var(--bg);border-radius:8px;padding:6px 8px;font-size:13px;cursor:pointer;text-align:left}
-#camdlg{width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;border:0;border-radius:0;padding:0;background:#000;color:#fff}
+#camdlg{width:100vw;max-width:100vw;height:100vh;height:100dvh;max-height:none;margin:0;inset:0;border:0;border-radius:0;padding:0;background:#000;color:#fff}
 #camdlg[open]{display:grid;grid-template-rows:minmax(0,1fr) auto}
 #camvideo{width:100%;height:100%;object-fit:contain;background:#000}
 #camvideo.flash{opacity:.3}
@@ -140,7 +142,8 @@ dialog h3{margin:0;font-size:17px}
   <section aria-label="Stops" id="stopsec">
     <h2>Stops</h2>
     <div class="tiles">
-<button class="tile" type="button" id="scanbtn"><svg viewBox="0 0 24 24" fill="none" stroke-width="2"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>Scan pages</button>
+<label class="tile" id="scanbtn"><svg viewBox="0 0 24 24" fill="none" stroke-width="2"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>Scan pages
+        <input type="file" id="cam" accept="image/*" capture="environment"></label>
       <label class="tile"><svg viewBox="0 0 24 24" fill="none" stroke-width="2"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4M9 13h6M9 17h6"/></svg>Add files
         <input type="file" id="files" accept="image/*,application/pdf,.pdf,.txt,.csv,text/plain,text/csv" multiple></label>
       <button class="tile" type="button" id="typebtn"><svg viewBox="0 0 24 24" fill="none" stroke-width="2"><path d="M12 21s7-6.2 7-11.5A7 7 0 0 0 5 9.5C5 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/></svg>Type a stop</button>
@@ -165,9 +168,8 @@ dialog h3{margin:0;font-size:17px}
   <button class="btn go" id="planbtn" type="button">Plan best route</button>
 </div></div>
 
-<input type="file" id="cam" accept="image/*" capture="environment" hidden>
 <dialog id="camdlg">
-  <video id="camvideo" playsinline muted></video>
+  <video id="camvideo" playsinline webkit-playsinline autoplay muted></video>
   <div id="cambar"><span id="camcount">No pages yet</span>
     <button type="button" id="shutter" aria-label="Scan this page"></button>
     <button type="button" class="btn go" id="camdone">Done</button></div>
