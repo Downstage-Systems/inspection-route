@@ -20,7 +20,7 @@ const ICON = {
 };
 const icon = name => { const s = el('span'); s.innerHTML = ICON[name]; return s.firstChild; };
 
-const DEF = { stops: [], start: { mode: 'gps', addr: '' }, end: { mode: 'best', addr: '' }, home: '', area: '', maps: 'auto', mins: 30, depart: '', route: null };
+const DEF = { stops: [], start: { mode: 'gps', addr: '' }, end: { mode: 'best', addr: '' }, home: '', area: '', maps: 'auto', mins: 30, depart: '', route: null, cities: [], log: [] };
 let S = Object.assign({}, DEF, LS.get('ir.state', {}));
 let GEO = LS.get('ir.geo', {});
 let geom = null, busy = false, editing = null, map = null, layer = null;
@@ -29,6 +29,12 @@ const uid = () => Math.random().toString(36).slice(2, 9);
 
 function say(msg, bad) { const s = $('#status'); s.textContent = msg || ''; s.className = bad ? 'bad' : ''; }
 function changed() { S.route = null; geom = null; save(); render(); }
+// City routes: with cities picked, only their stops are planned; the rest wait on the list.
+const tcase = c => c.toLowerCase().replace(/\b[a-z]/g, x => x.toUpperCase());
+const cityFromAddr = a => { const m = /,\s*([A-Za-z][A-Za-z .'-]+?),\s*(?:[A-Z]{2}\b|\d{5})/.exec(a || ''); return m ? tcase(m[1].trim()) : ''; };
+const cityOf = s => s.city || 'Other';
+const inTrip = s => s.status === 'ok' && (!S.cities.length || S.cities.includes(cityOf(s)));
+let lastTot = null;
 
 /* ---------- finding places ---------- */
 let lastNom = 0;
@@ -46,13 +52,13 @@ async function geocode(addr) {
   try {
     const wait = lastNom + 1100 - Date.now(); if (wait > 0) await new Promise(r => setTimeout(r, wait));
     lastNom = Date.now();
-    const j = await getJSON('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&addressdetails=0&q=' + encodeURIComponent(q));
-    if (j && j[0]) hit = { lat: +j[0].lat, lon: +j[0].lon };
+    const j = await getJSON('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&addressdetails=1&q=' + encodeURIComponent(q));
+    if (j && j[0]) { const a = j[0].address || {}; hit = { lat: +j[0].lat, lon: +j[0].lon, city: a.city || a.town || a.village || a.hamlet || a.municipality || '' }; }
   } catch (e) {}
   if (!hit) try {
     const j = await getJSON('https://photon.komoot.io/api/?limit=1&q=' + encodeURIComponent(q));
     const f = j && j.features && j.features[0];
-    if (f) hit = { lat: f.geometry.coordinates[1], lon: f.geometry.coordinates[0] };
+    if (f) hit = { lat: f.geometry.coordinates[1], lon: f.geometry.coordinates[0], city: (f.properties && f.properties.city) || '' };
   } catch (e) {}
   if (!hit) { // a misread city can sink the search: the street and ZIP alone are enough
     const zip = /\b\d{5}\b(?!.*\b\d{5}\b)/.exec(q), street = q.split(',')[0];
@@ -68,7 +74,7 @@ async function locateAll() {
     const s = S.stops.find(x => x.status === 'pending'); if (!s) break;
     say('Finding ' + s.addr + ' on the map…');
     const hit = await geocode(s.addr);
-    if (hit) { s.lat = hit.lat; s.lon = hit.lon; s.status = 'ok'; } else s.status = 'fail';
+    if (hit) { s.lat = hit.lat; s.lon = hit.lon; s.status = 'ok'; s.city = cityFromAddr(s.addr) || tcase(hit.city || ''); } else s.status = 'fail';
     save(); render();
   }
   locating = false;
@@ -235,7 +241,7 @@ async function matrix(pts) {
 }
 async function plan(solve) {
   if (busy || reading) return;
-  const ok = S.stops.filter(s => s.status === 'ok'), rest = S.stops.filter(s => s.status !== 'ok');
+  const ok = S.stops.filter(inTrip), rest = S.stops.filter(s => !inTrip(s)), lost = rest.filter(s => s.status === 'fail').length;
   if (!ok.length) { say('Add a stop first.', true); return; }
   busy = true; render(); say('Working out the drive times…');
   try {
@@ -248,8 +254,8 @@ async function plan(solve) {
     S.stops = [...order.map(i => ok[i - 1]), ...rest];
     S.route = { legs, endLeg: en ? { dur: D[prev][endIdx], dist: M[prev][endIdx] } : null, approx, start: st, end: en };
     geom = null; save();
-    say(approx ? 'Drive times are estimates: the routing service did not answer.' : (rest.length ? rest.length + ' stop' + (rest.length > 1 ? 's' : '') + ' left out: address not found.' : ''), approx || rest.length);
-    drawRoadLine([st, ...S.stops.filter(s => s.status === 'ok'), ...(en ? [en] : [])]);
+    say(approx ? 'Drive times are estimates: the routing service did not answer.' : (lost ? lost + ' stop' + (lost > 1 ? 's' : '') + ' left out: address not found.' : ''), approx || lost);
+    drawRoadLine([st, ...S.stops.filter(inTrip), ...(en ? [en] : [])]);
   } finally { busy = false; render(); }
 }
 async function drawRoadLine(pts) {
@@ -278,7 +284,7 @@ function navLink(s) {
   }
 }
 function wholeLink() {
-  const ok = S.stops.filter(s => s.status === 'ok' && !s.done); if (!S.route || !ok.length) return '';
+  const ok = S.stops.filter(s => inTrip(s) && !s.done); if (!S.route || !ok.length) return '';
   const end = S.route.end, pts = ok.map(s => s.addr), dest = end ? end.addr : pts.pop();
   if (pts.length > 9) return '';
   let u = 'https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=' + encodeURIComponent(dest);
@@ -299,26 +305,37 @@ function render() {
   if (document.activeElement !== $('#depart')) $('#depart').value = S.depart;
   $('#endhint').textContent = S.end.mode === 'best' ? 'The day ends at whichever stop makes the shortest drive.' : (S.end.mode === 'home' ? (S.home ? '' : 'Type your home address below.') : '');
 
+  const counts = {}; for (const s of S.stops) if (s.status === 'ok') counts[cityOf(s)] = (counts[cityOf(s)] || 0) + 1;
+  const names = Object.keys(counts).sort(), cityCount = names.length, cb = $('#cities');
+  S.cities = S.cities.filter(c => counts[c]);
+  cb.hidden = cityCount < 2; cb.textContent = '';
+  if (cityCount > 1) {
+    const chip = (text, on, fn) => { const b = el('button', { type: 'button', class: 'cbtn' }, text); b.setAttribute('aria-pressed', on); b.onclick = fn; cb.append(b); };
+    chip('All cities (' + S.stops.filter(s => s.status === 'ok').length + ')', !S.cities.length, () => { S.cities = []; changed(); });
+    for (const c of names) chip(c + ' (' + counts[c] + ')', S.cities.includes(c), () => { S.cities = S.cities.includes(c) ? S.cities.filter(x => x !== c) : [...S.cities, c]; changed(); });
+  }
   const list = $('#stops'); list.textContent = '';
   let t = new Date(); if (S.depart) { const [h, m] = S.depart.split(':'); t.setHours(+h, +m, 0, 0); }
   let n = 0, drive = 0, dist = 0, there = 0;
   S.stops.forEach((s, i) => {
-    const leg = S.route && s.status === 'ok' ? S.route.legs[n] : null;
-    if (s.status === 'ok') n++;
+    const on = inTrip(s), leg = S.route && on ? S.route.legs[n] : null;
+    if (on) n++;
     let meta = '';
     if (s.status === 'pending') meta = 'Finding it on the map…';
     else if (s.status === 'fail') meta = 'Address not found. Tap the pencil to fix it.';
+    else if (!on) meta = 'Not on this trip';
     else if (leg) { t = new Date(t.getTime() + leg.dur * 1000); drive += leg.dur; dist += leg.dist; there += s.mins * 60;
       meta = Core.fmtDur(leg.dur) + ' drive · ' + Core.fmtDist(leg.dist) + ' · arrive ' + clock(t); t = new Date(t.getTime() + s.mins * 60000); }
     const chips = el('div', { class: 'chips' });
+    if (S.cities.length !== 1 && s.city && cityCount > 1) chips.append(el('span', { class: 'chip' }, s.city));
     if (s.kind === 'extra') chips.append(el('span', { class: 'chip warn' }, 'Other stop'));
     if (s.pin !== 'any') chips.append(el('span', { class: 'chip' }, s.pin === 'first' ? 'First' : 'Last'));
     if (s.src && !/\d{5}/.test(s.addr) && !/,/.test(s.addr)) chips.append(el('span', { class: 'chip bad' }, 'No city read: check'));
     if (s.src) chips.append(el('span', { class: 'chip' }, s.src.length > 22 ? s.src.slice(0, 20) + '…' : s.src));
     const go = el('a', { class: 'btn go' + (s.status === 'ok' ? '' : ' off'), href: s.status === 'ok' ? navLink(s) : '#', target: '_blank', rel: 'noopener' }, icon('nav'), 'Navigate');
     const mk = (ic, title, fn, cls, dis) => { const b = el('button', { class: 'btn ' + (cls || ''), type: 'button', title, disabled: !!dis }, icon(ic)); b.setAttribute('aria-label', title); b.onclick = fn; return b; };
-    list.append(el('li', { class: 'stop' + (s.done ? ' done' : '') + (s.kind === 'extra' ? ' extra' : '') + (s.status === 'fail' ? ' fail' : '') },
-      el('div', { class: 'badge' }, s.status === 'ok' ? String(n) : (s.status === 'fail' ? '!' : '…')),
+    list.append(el('li', { class: 'stop' + (s.done ? ' done' : '') + (s.kind === 'extra' ? ' extra' : '') + (s.status === 'fail' ? ' fail' : '') + (s.status === 'ok' && !on ? ' off' : '') },
+      el('div', { class: 'badge' }, on ? String(n) : (s.status === 'fail' ? '!' : s.status === 'ok' ? '·' : '…')),
       el('div', { class: 'body' },
         el('div', { class: 'name' }, s.label || s.addr), s.label ? el('div', { class: 'addr' }, s.addr) : null,
         el('div', { class: 'meta' }, meta), chips.children.length ? chips : null),
@@ -337,13 +354,15 @@ function render() {
     else er.append(el('span', {}, 'Finish at the last stop'), el('span', {}, 'done ' + clock(t)));
     const miles = (dist / 1609.344).toFixed(1) + ' miles';
     tot.append(el('span', { class: 'total' }, 'Total: ' + miles), el('span', { class: 'total' }, Core.fmtDur(drive) + ' driving'));
+    lastTot = { n, dist, drive };
     $('#sum').textContent = n + ' stop' + (n > 1 ? 's' : '') + ' · ' + miles + ' · ' + Core.fmtDur(drive) + ' driving';
     tot.title = 'Plus ' + Core.fmtDur(there) + ' at the stops';
   }
   $('#sum').hidden = !S.route;
-  $('#listacts').hidden = !S.stops.length;
+  $('#listacts').hidden = !S.stops.length && !S.log.length;
+  $('#donebtn').hidden = !S.route; $('#clearbtn').hidden = !S.stops.length; $('#logbtn').hidden = !S.log.length;
   const w = wholeLink(); $('#wholebtn').hidden = !w; if (w) $('#wholebtn').href = w;
-  const pb = $('#planbtn'); pb.disabled = busy || reading || !S.stops.some(s => s.status === 'ok');
+  const pb = $('#planbtn'); pb.disabled = busy || reading || !S.stops.some(inTrip);
   pb.textContent = reading ? 'Reading pages…' : busy ? 'Working…' : (S.route ? 'Plan again' : 'Plan best route');
   drawMap();
 }
@@ -356,7 +375,8 @@ function drawMap() {
   const pin = (p, txt, cls, tip) => L.marker([p.lat, p.lon], { icon: L.divIcon({ className: '', html: '<div class="pin ' + cls + '" style="width:26px;height:26px">' + txt + '</div>', iconSize: [26, 26], iconAnchor: [13, 13] }) }).bindTooltip(tip).addTo(layer);
   const pts = []; let n = 0;
   if (S.route) { pts.push(S.route.start); pin(S.route.start, 'S', 's', 'Start'); }
-  for (const s of S.stops) if (s.status === 'ok') { n++; pts.push(s); pin(s, n, s.kind === 'extra' ? 'x' : '', s.label || s.addr); }
+  for (const s of S.stops) if (inTrip(s)) { n++; pts.push(s); pin(s, n, s.kind === 'extra' ? 'x' : '', s.label || s.addr); }
+    else if (s.status === 'ok') L.circleMarker([s.lat, s.lon], { radius: 5, color: '#7b8a84', weight: 2, fillOpacity: .5 }).bindTooltip(s.label || s.addr).addTo(layer);
   if (S.route && S.route.end) { pts.push(S.route.end); pin(S.route.end, 'F', 's', 'Finish'); }
   if (S.route) L.polyline(geom || pts.map(p => [p.lat, p.lon]), { color: '#0b6e4f', weight: 4, opacity: .8, dashArray: geom ? null : '6 8' }).addTo(layer);
   if (pts.length) map.fitBounds(L.latLngBounds(pts.map(p => [p.lat, p.lon])).pad(0.15), { maxZoom: 15, animate: false });
@@ -394,14 +414,36 @@ $('#setform').onsubmit = e => { e.preventDefault(); const home = Core.clean($('#
 function confirmBox(text, yes) { $('#confirmtext').textContent = text; $('#confirmyes').textContent = yes; const d = $('#confirmdlg'); d.returnValue = 'no'; d.showModal(); return new Promise(r => d.addEventListener('close', () => r(d.returnValue === 'yes'), { once: true })); }
 $('#clearbtn').onclick = async () => { if (await confirmBox('Remove all ' + S.stops.length + ' stops?', 'Remove all')) { S.stops = []; changed(); say('List cleared.'); } };
 
+/* ---------- trip done, past trips ---------- */
+$('#donebtn').onclick = async () => {
+  const trip = S.stops.filter(inTrip); if (!S.route || !trip.length || !lastTot) return;
+  const miles = +(lastTot.dist / 1609.344).toFixed(1);
+  if (!(await confirmBox('Mark this trip done? Its ' + trip.length + ' stop' + (trip.length > 1 ? 's come' : ' comes') + ' off the list and the trip is saved under Past trips.', 'Trip done'))) return;
+  S.log.unshift({ t: Date.now(), n: trip.length, mi: miles, min: Math.round(lastTot.drive / 60), cities: [...new Set(trip.map(s => s.city).filter(Boolean))], addrs: trip.map(s => (s.label ? s.label + ': ' : '') + s.addr) });
+  S.stops = S.stops.filter(s => !inTrip(s)); S.cities = []; changed();
+  say('Trip saved: ' + trip.length + ' stop' + (trip.length > 1 ? 's' : '') + ', ' + miles.toFixed(1) + ' miles.');
+};
+function drawLog() {
+  const box = $('#loglist'); box.textContent = ''; let tot = 0;
+  for (const e of S.log) { tot += e.mi;
+    const d = new Date(e.t).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+    const x = el('button', { type: 'button', class: 'btn danger', title: 'Remove this trip' }, 'Remove'); x.onclick = () => { S.log = S.log.filter(o => o !== e); save(); drawLog(); render(); };
+    const det = el('details', {}, el('summary', {}, e.n + ' stop' + (e.n > 1 ? 's' : '') + ' · ' + e.mi.toFixed(1) + ' miles · ' + Core.fmtDur(e.min * 60)));
+    for (const a of e.addrs || []) det.append(el('div', { class: 'addr' }, a));
+    box.append(el('div', { class: 'logrow' }, el('div', { class: 'body' }, el('div', { class: 'name' }, d + (e.cities && e.cities.length ? ' · ' + e.cities.join(', ') : '')), det), x));
+  }
+  $('#logtotal').textContent = S.log.length ? S.log.length + ' trip' + (S.log.length > 1 ? 's' : '') + ' · ' + tot.toFixed(1) + ' miles in all' : 'No past trips yet.';
+}
+$('#logbtn').onclick = () => { drawLog(); $('#logdlg').showModal(); };
+
 /* ---------- send to phone ---------- */
 const b64 = { enc: s => btoa(unescape(encodeURIComponent(s))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''), dec: s => decodeURIComponent(escape(atob(s.replace(/-/g, '+').replace(/_/g, '/')))) };
 function shareURL() {
-  const p = { v: 1, st: S.start, en: S.end, h: S.home, d: S.depart, r: S.route, s: S.stops.filter(s => s.status === 'ok').map(s => [s.addr, s.label, +s.lat.toFixed(5), +s.lon.toFixed(5), s.kind === 'extra' ? 1 : 0, s.pin, s.mins, s.done ? 1 : 0]) };
+  const p = { v: 1, st: S.start, en: S.end, h: S.home, d: S.depart, r: S.route, s: S.stops.filter(inTrip).map(s => [s.addr, s.label, +s.lat.toFixed(5), +s.lon.toFixed(5), s.kind === 'extra' ? 1 : 0, s.pin, s.mins, s.done ? 1 : 0]) };
   return location.href.split('#')[0] + '#p=' + b64.enc(JSON.stringify(p));
 }
 $('#sharebtn').onclick = async () => {
-  if (!S.stops.some(s => s.status === 'ok')) { say('Add a stop first, then send the route.', true); return; }
+  if (!S.stops.some(inTrip)) { say('Add a stop first, then send the route.', true); return; }
   const url = shareURL(), q = $('#qr'); $('#sharelink').value = url; q.textContent = ''; q.hidden = false;
   const local = /^(localhost|127\.|\[::1\])/.test(location.hostname) || location.protocol === 'file:';
   $('#sharehint').textContent = local ? 'This copy is running only on this computer, so a phone cannot open the link yet. It works once the app is on a web address.' : 'Point the phone camera at the code. The route opens with every stop and its navigate button.';
@@ -417,7 +459,7 @@ async function loadShared() {
   history.replaceState(null, '', location.pathname + location.search);
   if (S.stops.length && !(await confirmBox('Open the route that was sent? It replaces the ' + S.stops.length + ' stops on this device.', 'Open it'))) return;
   S.start = p.st; S.end = p.en; S.depart = p.d || ''; if (p.h && !S.home) S.home = p.h; S.route = p.r || null;
-  S.stops = p.s.map(a => ({ id: uid(), addr: a[0], label: a[1], lat: a[2], lon: a[3], kind: a[4] ? 'extra' : 'insp', pin: a[5], mins: a[6], done: !!a[7], status: 'ok', src: '', alts: [] }));
+  S.stops = p.s.map(a => ({ id: uid(), addr: a[0], label: a[1], lat: a[2], lon: a[3], kind: a[4] ? 'extra' : 'insp', pin: a[5], mins: a[6], done: !!a[7], status: 'ok', src: '', alts: [], city: cityFromAddr(a[0]) })); S.cities = [];
   save(); render(); say('Route loaded: ' + S.stops.length + ' stops.');
 }
 
@@ -438,5 +480,5 @@ addEventListener('dragover', e => { e.preventDefault(); sec.classList.add('drop'
 addEventListener('dragleave', e => { if (!e.relatedTarget) sec.classList.remove('drop'); });
 addEventListener('drop', e => { e.preventDefault(); sec.classList.remove('drop'); if (e.dataTransfer.files.length) importFiles(e.dataTransfer.files); });
 addEventListener('paste', e => { if (e.clipboardData.files.length && !document.querySelector('dialog[open]')) importFiles(e.clipboardData.files); });
-for (const s of S.stops) if (s.status === 'pending') s.status = 'pending';
+for (const s of S.stops) if (s.status === 'ok' && !s.city) s.city = cityFromAddr(s.addr);
 render(); loadShared().then(locateAll);
