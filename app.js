@@ -1,0 +1,382 @@
+// Inspection Route: the page. Reads addresses off scans, finds them on the map, orders the day.
+'use strict';
+const $ = s => document.querySelector(s);
+const el = (tag, props, ...kids) => {
+  const n = document.createElement(tag);
+  for (const k in props || {}) { if (k === 'class') n.className = props[k]; else if (k in n) n[k] = props[k]; else n.setAttribute(k, props[k]); }
+  for (const c of kids) if (c != null) n.append(c);
+  return n;
+};
+const LS = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+};
+const ICON = {
+  nav: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 11l18-8-8 18-2-8z"/></svg>',
+  ok: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M5 12l5 5 9-10"/></svg>',
+  up: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 14l6-6 6 6"/></svg>',
+  down: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 10l6 6 6-6"/></svg>',
+  edit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg>'
+};
+const icon = name => { const s = el('span'); s.innerHTML = ICON[name]; return s.firstChild; };
+
+const DEF = { stops: [], start: { mode: 'gps', addr: '' }, end: { mode: 'best', addr: '' }, home: '', area: '', maps: 'auto', mins: 30, depart: '', route: null };
+let S = Object.assign({}, DEF, LS.get('ir.state', {}));
+let GEO = LS.get('ir.geo', {});
+let geom = null, busy = false, editing = null, map = null, layer = null;
+const save = () => LS.set('ir.state', S);
+const uid = () => Math.random().toString(36).slice(2, 9);
+
+function say(msg, bad) { const s = $('#status'); s.textContent = msg || ''; s.className = bad ? 'bad' : ''; }
+function changed() { S.route = null; geom = null; save(); render(); }
+
+/* ---------- finding places ---------- */
+let lastNom = 0;
+async function getJSON(url, ms) {
+  const c = new AbortController(), t = setTimeout(() => c.abort(), ms || 12000);
+  try { const r = await fetch(url, { signal: c.signal, headers: { Accept: 'application/json' } }); if (!r.ok) throw new Error(r.status); return await r.json(); }
+  finally { clearTimeout(t); }
+}
+async function geocode(addr) {
+  let q = Core.clean(addr).replace(/[,\s]+(?:Apt|Apartment|Unit|Ste|Suite|Bldg|Lot|#)\.?\s*#?\s*[A-Za-z0-9-]+/i, '');
+  if (S.area && !/\b[A-Z]{2}\b[\s,]+\d{5}/.test(q) && !/,/.test(q)) q += ', ' + S.area;
+  const k = Core.key(q);
+  if (GEO[k]) return GEO[k];
+  let hit = null;
+  try {
+    const wait = lastNom + 1100 - Date.now(); if (wait > 0) await new Promise(r => setTimeout(r, wait));
+    lastNom = Date.now();
+    const j = await getJSON('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&addressdetails=0&q=' + encodeURIComponent(q));
+    if (j && j[0]) hit = { lat: +j[0].lat, lon: +j[0].lon };
+  } catch (e) {}
+  if (!hit) try {
+    const j = await getJSON('https://photon.komoot.io/api/?limit=1&q=' + encodeURIComponent(q));
+    const f = j && j.features && j.features[0];
+    if (f) hit = { lat: f.geometry.coordinates[1], lon: f.geometry.coordinates[0] };
+  } catch (e) {}
+  if (hit) { GEO[k] = hit; LS.set('ir.geo', GEO); }
+  return hit;
+}
+let locating = false;
+async function locateAll() {
+  if (locating) return; locating = true;
+  for (;;) {
+    const s = S.stops.find(x => x.status === 'pending'); if (!s) break;
+    say('Finding ' + s.addr + ' on the map…');
+    const hit = await geocode(s.addr);
+    if (hit) { s.lat = hit.lat; s.lon = hit.lon; s.status = 'ok'; } else s.status = 'fail';
+    save(); render();
+  }
+  locating = false;
+  const bad = S.stops.filter(s => s.status === 'fail').length;
+  say(bad ? bad + ' address' + (bad > 1 ? 'es' : '') + ' not found. Tap the pencil to fix.' : '', bad);
+}
+
+/* ---------- reading documents ---------- */
+function loadScript(src) { return new Promise((ok, no) => { const s = el('script', { src }); s.onload = ok; s.onerror = () => no(new Error('Could not load ' + src)); document.head.append(s); }); }
+let ocrWorker = null;
+async function ocr(source, name) {
+  if (!self.Tesseract) await loadScript('https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js');
+  if (!ocrWorker) ocrWorker = await Tesseract.createWorker('eng', 1, { logger: m => { if (m.status === 'recognizing text') say('Reading ' + ocrWorker._name + '… ' + Math.round(m.progress * 100) + '%'); } });
+  ocrWorker._name = name;
+  const r = await ocrWorker.recognize(source);
+  return r.data.text;
+}
+async function imageCanvas(file) {
+  let bmp;
+  try { bmp = await createImageBitmap(file, { imageOrientation: 'from-image' }); }
+  catch (e) { bmp = await new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => no(new Error('That file is not a picture this browser can open.')); i.src = URL.createObjectURL(file); }); }
+  const k = Math.min(1, 2600 / Math.max(bmp.width, bmp.height)), c = el('canvas', { width: Math.round(bmp.width * k), height: Math.round(bmp.height * k) });
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+  return c;
+}
+async function pdfPages(file) {
+  if (!self.pdfjsLib) { await loadScript('https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js'); pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js'; }
+  const doc = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise, out = [];
+  for (let p = 1; p <= Math.min(doc.numPages, 40); p++) {
+    say('Reading ' + file.name + ', page ' + p + ' of ' + doc.numPages + '…');
+    const page = await doc.getPage(p), tc = await page.getTextContent();
+    let text = tc.items.map(i => i.str + (i.hasEOL ? '\n' : ' ')).join('');
+    if (text.replace(/\s/g, '').length < 40) { // a scan: no text inside, so read the picture
+      const vp = page.getViewport({ scale: 2 }), c = el('canvas', { width: vp.width, height: vp.height });
+      await page.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
+      text = await ocr(c, file.name + ' p' + p);
+    }
+    out.push(text);
+  }
+  return out;
+}
+function addStop(addr, o) {
+  const k = Core.key(addr);
+  if (S.home && Core.key(S.home) === k) return null;
+  const same = S.stops.find(s => Core.key(s.addr) === k); if (same) return same;
+  const s = Object.assign({ id: uid(), addr: Core.clean(addr), label: '', kind: 'insp', pin: 'any', mins: S.mins, status: 'pending', done: false, src: '', alts: [] }, o || {});
+  S.stops.push(s); return s;
+}
+async function importFiles(list) {
+  const files = [...list]; if (!files.length || busy) return;
+  busy = true; render();
+  let added = 0; const missed = [];
+  for (const f of files) {
+    try {
+      say('Reading ' + f.name + '…');
+      const isPdf = /pdf$/i.test(f.type) || /\.pdf$/i.test(f.name), isText = /^text\//.test(f.type) || /\.(txt|csv)$/i.test(f.name);
+      if (isText) {
+        for (const line of (await f.text()).split(/\n/)) {
+          const c = Core.findAddresses(line)[0], a = c ? c.addr : (/\d/.test(line) && line.trim().length > 8 ? line.replace(/"/g, '').trim() : '');
+          if (a && addStop(a, { src: f.name })) added++;
+        }
+        continue;
+      }
+      const pages = isPdf ? await pdfPages(f) : [await ocr(await imageCanvas(f), f.name)];
+      let got = 0;
+      for (const text of pages) {
+        const c = Core.findAddresses(text); if (!c.length) continue;
+        const before = S.stops.length;
+        addStop(c[0].addr, { src: f.name, alts: c.slice(1, 5).map(x => x.addr) });
+        got++; if (S.stops.length > before) added++;
+      }
+      if (!got) missed.push(f.name);
+    } catch (e) { missed.push(f.name); console.warn(e); }
+    save(); render();
+  }
+  busy = false; changed();
+  await locateAll();
+  if (missed.length) say('No address found in ' + missed.join(', ') + '. Use Type a stop for ' + (missed.length > 1 ? 'those.' : 'that one.'), true);
+  else if (!$('#status').className) say(added ? added + ' stop' + (added > 1 ? 's' : '') + ' added.' : 'Those stops were already on the list.');
+}
+
+/* ---------- planning ---------- */
+function myLocation() {
+  return new Promise((ok, no) => {
+    if (!navigator.geolocation) return no(new Error());
+    navigator.geolocation.getCurrentPosition(p => ok({ lat: p.coords.latitude, lon: p.coords.longitude }), no, { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 });
+  });
+}
+async function endpoint(e, isStart) {
+  const what = isStart ? 'start' : 'finish';
+  if (e.mode === 'gps') {
+    try { const p = await myLocation(); return Object.assign(p, { label: 'Where you are', addr: p.lat.toFixed(6) + ',' + p.lon.toFixed(6) }); }
+    catch (x) { say('Could not get your location. Choose Home or Address for the start.', true); return null; }
+  }
+  const addr = e.mode === 'home' ? S.home : e.addr;
+  if (!addr) { if (e.mode === 'home') { say('Type your home address first.', true); $('#homeaddr').focus(); } else say('Type the ' + what + ' address.', true); return null; }
+  const hit = await geocode(addr);
+  if (!hit) { say('Could not find the ' + what + ' address: ' + addr, true); return null; }
+  return { lat: hit.lat, lon: hit.lon, label: e.mode === 'home' ? 'Home' : addr, addr };
+}
+async function matrix(pts) {
+  const n = pts.length, D = [], M = []; let approx = false, j = null;
+  if (n > 1 && n <= 100) try {
+    j = await getJSON('https://router.project-osrm.org/table/v1/driving/' + pts.map(p => p.lon.toFixed(6) + ',' + p.lat.toFixed(6)).join(';') + '?annotations=duration,distance', 20000);
+    if (j.code !== 'Ok') j = null;
+  } catch (e) { j = null; }
+  for (let a = 0; a < n; a++) { D.push([]); M.push([]);
+    for (let b = 0; b < n; b++) {
+      let d = j && j.durations[a][b], m = j && j.distances && j.distances[a][b];
+      if (d == null || m == null) { m = Core.haversine(pts[a], pts[b]) * 1.35; d = m / 15.6; if (a !== b) approx = true; } // straight line, about 35 mph
+      D[a].push(d); M[a].push(m);
+    } }
+  return { D, M, approx };
+}
+async function plan(solve) {
+  if (busy) return;
+  const ok = S.stops.filter(s => s.status === 'ok'), rest = S.stops.filter(s => s.status !== 'ok');
+  if (!ok.length) { say('Add a stop first.', true); return; }
+  busy = true; render(); say('Working out the drive times…');
+  try {
+    const st = await endpoint(S.start, true); if (!st) return;
+    let en = null; if (S.end.mode !== 'best') { en = await endpoint(S.end, false); if (!en) return; }
+    const pts = [st, ...ok, ...(en ? [en] : [])], { D, M, approx } = await matrix(pts), endIdx = en ? ok.length + 1 : null;
+    const order = solve ? Core.orderStops(D, ok.map(s => s.pin), endIdx) : ok.map((_, i) => i + 1);
+    let prev = 0; const legs = [];
+    for (const i of order) { legs.push({ dur: D[prev][i], dist: M[prev][i] }); prev = i; }
+    S.stops = [...order.map(i => ok[i - 1]), ...rest];
+    S.route = { legs, endLeg: en ? { dur: D[prev][endIdx], dist: M[prev][endIdx] } : null, approx, start: st, end: en };
+    geom = null; save();
+    say(approx ? 'Drive times are estimates: the routing service did not answer.' : (rest.length ? rest.length + ' stop' + (rest.length > 1 ? 's' : '') + ' left out: address not found.' : ''), approx || rest.length);
+    drawRoadLine([st, ...S.stops.filter(s => s.status === 'ok'), ...(en ? [en] : [])]);
+  } finally { busy = false; render(); }
+}
+async function drawRoadLine(pts) {
+  if (pts.length < 2 || pts.length > 100) return;
+  try {
+    const j = await getJSON('https://router.project-osrm.org/route/v1/driving/' + pts.map(p => p.lon.toFixed(6) + ',' + p.lat.toFixed(6)).join(';') + '?overview=full&geometries=geojson', 20000);
+    if (j.code === 'Ok' && S.route) { geom = j.routes[0].geometry.coordinates.map(c => [c[1], c[0]]); drawMap(); }
+  } catch (e) {}
+}
+
+/* ---------- navigation links ---------- */
+function mapsApp() {
+  if (S.maps !== 'auto') return S.maps;
+  const ua = navigator.userAgent;
+  if (/Android/i.test(ua)) return 'geo';
+  if (/iPhone|iPad|iPod|Macintosh/i.test(ua)) return 'apple';
+  return 'google';
+}
+function navLink(s) {
+  const a = encodeURIComponent(s.addr);
+  switch (mapsApp()) {
+    case 'geo': return 'geo:0,0?q=' + a;
+    case 'apple': return 'https://maps.apple.com/?daddr=' + a + '&dirflg=d';
+    case 'waze': return 'https://waze.com/ul?ll=' + s.lat + '%2C' + s.lon + '&navigate=yes';
+    default: return 'https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=' + a;
+  }
+}
+function wholeLink() {
+  const ok = S.stops.filter(s => s.status === 'ok' && !s.done); if (!S.route || !ok.length) return '';
+  const end = S.route.end, pts = ok.map(s => s.addr), dest = end ? end.addr : pts.pop();
+  if (pts.length > 9) return '';
+  let u = 'https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=' + encodeURIComponent(dest);
+  if (S.start.mode !== 'gps') u += '&origin=' + encodeURIComponent(S.route.start.addr);
+  if (pts.length) u += '&waypoints=' + encodeURIComponent(pts.join('|'));
+  return u;
+}
+
+/* ---------- drawing ---------- */
+function setSeg(id, v) { for (const b of $(id).children) b.setAttribute('aria-pressed', b.dataset.v === v); }
+const clock = t => t.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+function render() {
+  setSeg('#startseg', S.start.mode); setSeg('#endseg', S.end.mode);
+  $('#startaddr').hidden = S.start.mode !== 'addr'; $('#endaddr').hidden = S.end.mode !== 'addr';
+  if (document.activeElement !== $('#startaddr')) $('#startaddr').value = S.start.addr;
+  if (document.activeElement !== $('#endaddr')) $('#endaddr').value = S.end.addr;
+  if (document.activeElement !== $('#homeaddr')) $('#homeaddr').value = S.home;
+  if (document.activeElement !== $('#depart')) $('#depart').value = S.depart;
+  $('#endhint').textContent = S.end.mode === 'best' ? 'The day ends at whichever stop makes the shortest drive.' : (S.end.mode === 'home' ? (S.home ? '' : 'Type your home address below.') : '');
+
+  const list = $('#stops'); list.textContent = '';
+  let t = new Date(); if (S.depart) { const [h, m] = S.depart.split(':'); t.setHours(+h, +m, 0, 0); }
+  let n = 0, drive = 0, dist = 0, there = 0;
+  S.stops.forEach((s, i) => {
+    const leg = S.route && s.status === 'ok' ? S.route.legs[n] : null;
+    if (s.status === 'ok') n++;
+    let meta = '';
+    if (s.status === 'pending') meta = 'Finding it on the map…';
+    else if (s.status === 'fail') meta = 'Address not found. Tap the pencil to fix it.';
+    else if (leg) { t = new Date(t.getTime() + leg.dur * 1000); drive += leg.dur; dist += leg.dist; there += s.mins * 60;
+      meta = Core.fmtDur(leg.dur) + ' drive · ' + Core.fmtDist(leg.dist) + ' · arrive ' + clock(t); t = new Date(t.getTime() + s.mins * 60000); }
+    const chips = el('div', { class: 'chips' });
+    if (s.kind === 'extra') chips.append(el('span', { class: 'chip warn' }, 'Other stop'));
+    if (s.pin !== 'any') chips.append(el('span', { class: 'chip' }, s.pin === 'first' ? 'First' : 'Last'));
+    if (s.src) chips.append(el('span', { class: 'chip' }, s.src.length > 22 ? s.src.slice(0, 20) + '…' : s.src));
+    const go = el('a', { class: 'btn go' + (s.status === 'ok' ? '' : ' off'), href: s.status === 'ok' ? navLink(s) : '#', target: '_blank', rel: 'noopener' }, icon('nav'), 'Navigate');
+    const mk = (ic, title, fn, cls, dis) => { const b = el('button', { class: 'btn ' + (cls || ''), type: 'button', title, disabled: !!dis }, icon(ic)); b.setAttribute('aria-label', title); b.onclick = fn; return b; };
+    list.append(el('li', { class: 'stop' + (s.done ? ' done' : '') + (s.kind === 'extra' ? ' extra' : '') + (s.status === 'fail' ? ' fail' : '') },
+      el('div', { class: 'badge' }, s.status === 'ok' ? String(n) : (s.status === 'fail' ? '!' : '…')),
+      el('div', { class: 'body' },
+        el('div', { class: 'name' }, s.label || s.addr), s.label ? el('div', { class: 'addr' }, s.addr) : null,
+        el('div', { class: 'meta' }, meta), chips.children.length ? chips : null),
+        el('div', { class: 'acts' }, go,
+          mk('ok', s.done ? 'Mark not done' : 'Mark done', () => { s.done = !s.done; save(); render(); }, s.done ? 'on' : ''),
+          mk('up', 'Move earlier', () => move(i, -1), '', i === 0 || busy),
+          mk('down', 'Move later', () => move(i, 1), '', i === S.stops.length - 1 || busy),
+          mk('edit', 'Edit', () => openStop(s)))));
+  });
+  $('#emptyhint').hidden = S.stops.length > 0;
+  const er = $('#endrow'), tot = $('#totals'); er.hidden = tot.hidden = !S.route;
+  if (S.route) {
+    er.textContent = ''; tot.textContent = '';
+    if (S.route.endLeg) { const e = S.route.endLeg; t = new Date(t.getTime() + e.dur * 1000); drive += e.dur; dist += e.dist;
+      er.append(el('span', {}, 'Finish: ' + S.route.end.label), el('span', {}, Core.fmtDur(e.dur) + ' · ' + clock(t))); }
+    else er.append(el('span', {}, 'Finish at the last stop'), el('span', {}, 'done ' + clock(t)));
+    tot.append(el('span', { class: 'total' }, Core.fmtDur(drive) + ' driving'), el('span', { class: 'total' }, Core.fmtDist(dist)));
+    tot.title = 'Plus ' + Core.fmtDur(there) + ' at the stops';
+  }
+  $('#listacts').hidden = !S.stops.length;
+  const w = wholeLink(); $('#wholebtn').hidden = !w; if (w) $('#wholebtn').href = w;
+  const pb = $('#planbtn'); pb.disabled = busy || !S.stops.some(s => s.status === 'ok');
+  pb.textContent = busy ? 'Working…' : (S.route ? 'Plan again' : 'Plan best route');
+  drawMap();
+}
+function move(i, d) { const j = i + d; if (j < 0 || j >= S.stops.length) return; [S.stops[i], S.stops[j]] = [S.stops[j], S.stops[i]]; const had = !!S.route; S.route = null; geom = null; save(); render(); if (had) plan(false); }
+function drawMap() {
+  if (!self.L) { $('#mapwrap').hidden = true; return; }
+  if (!map) { map = L.map('map', { zoomControl: true }).setView([39.5, -98.35], 4);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(map); layer = L.layerGroup().addTo(map); }
+  layer.clearLayers();
+  const pin = (p, txt, cls, tip) => L.marker([p.lat, p.lon], { icon: L.divIcon({ className: '', html: '<div class="pin ' + cls + '" style="width:26px;height:26px">' + txt + '</div>', iconSize: [26, 26], iconAnchor: [13, 13] }) }).bindTooltip(tip).addTo(layer);
+  const pts = []; let n = 0;
+  if (S.route) { pts.push(S.route.start); pin(S.route.start, 'S', 's', 'Start'); }
+  for (const s of S.stops) if (s.status === 'ok') { n++; pts.push(s); pin(s, n, s.kind === 'extra' ? 'x' : '', s.label || s.addr); }
+  if (S.route && S.route.end) { pts.push(S.route.end); pin(S.route.end, 'F', 's', 'Finish'); }
+  if (S.route) L.polyline(geom || pts.map(p => [p.lat, p.lon]), { color: '#0b6e4f', weight: 4, opacity: .8, dashArray: geom ? null : '6 8' }).addTo(layer);
+  if (pts.length) map.fitBounds(L.latLngBounds(pts.map(p => [p.lat, p.lon])).pad(0.15), { maxZoom: 15, animate: false });
+}
+
+/* ---------- dialogs ---------- */
+let dKind = 'insp', dPin = 'any';
+function openStop(s, preset) {
+  editing = s || null; dKind = s ? s.kind : (preset || 'insp'); dPin = s ? s.pin : 'any';
+  $('#stopdlgtitle').textContent = s ? 'Edit stop' : 'Add a stop';
+  $('#f_addr').value = s ? s.addr : ''; $('#f_label').value = s ? s.label : ''; $('#f_mins').value = s ? s.mins : S.mins;
+  setSeg('#f_kind', dKind); setSeg('#f_pin', dPin); $('#f_del').hidden = !s;
+  const alts = $('#f_alts'); alts.textContent = '';
+  if (s && s.alts && s.alts.length) { alts.append(el('p', { class: 'hint', style: 'width:100%;margin:0' }, 'Also on that page:'));
+    for (const a of s.alts) { const b = el('button', { type: 'button' }, a); b.onclick = () => { $('#f_addr').value = a; }; alts.append(b); } }
+  $('#stopdlg').showModal();
+}
+$('#f_kind').onclick = e => { const v = e.target.dataset.v; if (!v) return; dKind = v; setSeg('#f_kind', v); if (!editing) $('#f_mins').value = v === 'extra' ? 15 : S.mins; };
+$('#f_pin').onclick = e => { const v = e.target.dataset.v; if (v) { dPin = v; setSeg('#f_pin', v); } };
+$('#f_cancel').onclick = () => $('#stopdlg').close();
+$('#f_del').onclick = () => { S.stops = S.stops.filter(x => x !== editing); $('#stopdlg').close(); changed(); say('Stop deleted.'); };
+$('#stopform').onsubmit = e => {
+  e.preventDefault();
+  const addr = Core.clean($('#f_addr').value); if (!addr) return;
+  const o = { label: $('#f_label').value.trim(), kind: dKind, pin: dPin, mins: Math.max(0, +$('#f_mins').value || 0) };
+  if (editing) { const moved = Core.key(addr) !== Core.key(editing.addr); Object.assign(editing, o, { addr }); if (moved || editing.status === 'fail') { editing.status = 'pending'; delete editing.lat; delete editing.lon; } }
+  else { const s = addStop(addr, o); if (s) Object.assign(s, o); else say('That is your home address: choose Home under Finish at.', true); }
+  $('#stopdlg').close(); changed(); locateAll();
+};
+function openSettings() { $('#s_home').value = S.home; $('#s_area').value = S.area; $('#s_maps').value = S.maps; $('#s_mins').value = S.mins; $('#setdlg').showModal(); }
+$('#setbtn').onclick = openSettings; $('#s_cancel').onclick = () => $('#setdlg').close();
+$('#setform').onsubmit = e => { e.preventDefault(); const home = Core.clean($('#s_home').value), moved = home !== S.home || $('#s_area').value.trim() !== S.area;
+  S.home = home; S.area = $('#s_area').value.trim(); S.maps = $('#s_maps').value; S.mins = Math.max(0, +$('#s_mins').value || 0); $('#setdlg').close();
+  if (moved) { for (const s of S.stops) if (s.status === 'fail') s.status = 'pending'; changed(); locateAll(); } else { save(); render(); } };
+function confirmBox(text, yes) { $('#confirmtext').textContent = text; $('#confirmyes').textContent = yes; const d = $('#confirmdlg'); d.returnValue = 'no'; d.showModal(); return new Promise(r => d.addEventListener('close', () => r(d.returnValue === 'yes'), { once: true })); }
+$('#clearbtn').onclick = async () => { if (await confirmBox('Remove all ' + S.stops.length + ' stops?', 'Remove all')) { S.stops = []; changed(); say('List cleared.'); } };
+
+/* ---------- send to phone ---------- */
+const b64 = { enc: s => btoa(unescape(encodeURIComponent(s))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''), dec: s => decodeURIComponent(escape(atob(s.replace(/-/g, '+').replace(/_/g, '/')))) };
+function shareURL() {
+  const p = { v: 1, st: S.start, en: S.end, h: S.home, d: S.depart, r: S.route, s: S.stops.filter(s => s.status === 'ok').map(s => [s.addr, s.label, +s.lat.toFixed(5), +s.lon.toFixed(5), s.kind === 'extra' ? 1 : 0, s.pin, s.mins, s.done ? 1 : 0]) };
+  return location.href.split('#')[0] + '#p=' + b64.enc(JSON.stringify(p));
+}
+$('#sharebtn').onclick = async () => {
+  if (!S.stops.some(s => s.status === 'ok')) { say('Add a stop first, then send the route.', true); return; }
+  const url = shareURL(), q = $('#qr'); $('#sharelink').value = url; q.textContent = ''; q.hidden = false;
+  const local = /^(localhost|127\.|\[::1\])/.test(location.hostname) || location.protocol === 'file:';
+  $('#sharehint').textContent = local ? 'This copy is running only on this computer, so a phone cannot open the link yet. It works once the app is on a web address.' : 'Point the phone camera at the code. The route opens with every stop and its navigate button.';
+  try { if (!self.qrcode) await loadScript('https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js');
+    const g = qrcode(0, 'L'); g.addData(url); g.make(); q.innerHTML = g.createSvgTag({ cellSize: 4, margin: 2, scalable: true }); }
+  catch (e) { q.hidden = true; if (!local) $('#sharehint').textContent = 'Too many stops for a code. Copy the link and text or email it to the phone.'; }
+  $('#sharedlg').showModal();
+};
+$('#copybtn').onclick = async () => { try { await navigator.clipboard.writeText($('#sharelink').value); $('#copybtn').textContent = 'Copied'; } catch (e) { $('#sharelink').select(); } setTimeout(() => { $('#copybtn').textContent = 'Copy link'; }, 1500); };
+async function loadShared() {
+  const m = /^#p=(.+)/.exec(location.hash); if (!m) return;
+  let p; try { p = JSON.parse(b64.dec(m[1])); } catch (e) { say('That route link is damaged.', true); return; }
+  history.replaceState(null, '', location.pathname + location.search);
+  if (S.stops.length && !(await confirmBox('Open the route that was sent? It replaces the ' + S.stops.length + ' stops on this device.', 'Open it'))) return;
+  S.start = p.st; S.end = p.en; S.depart = p.d || ''; if (p.h && !S.home) S.home = p.h; S.route = p.r || null;
+  S.stops = p.s.map(a => ({ id: uid(), addr: a[0], label: a[1], lat: a[2], lon: a[3], kind: a[4] ? 'extra' : 'insp', pin: a[5], mins: a[6], done: !!a[7], status: 'ok', src: '', alts: [] }));
+  save(); render(); say('Route loaded: ' + S.stops.length + ' stops.');
+}
+
+/* ---------- wiring ---------- */
+$('#startseg').onclick = e => { const v = e.target.dataset.v; if (!v) return; S.start.mode = v; changed(); if (v === 'home' && !S.home) $('#homeaddr').focus(); if (v === 'addr') $('#startaddr').focus(); };
+$('#endseg').onclick = e => { const v = e.target.dataset.v; if (!v) return; S.end.mode = v; changed(); if (v === 'home' && !S.home) $('#homeaddr').focus(); if (v === 'addr') $('#endaddr').focus(); };
+$('#startaddr').onchange = e => { S.start.addr = e.target.value.trim(); changed(); };
+$('#endaddr').onchange = e => { S.end.addr = e.target.value.trim(); changed(); };
+$('#homeaddr').onchange = e => { S.home = Core.clean(e.target.value); changed(); say(S.home ? 'Home address saved.' : ''); };
+$('#depart').onchange = e => { S.depart = e.target.value; save(); render(); };
+$('#typebtn').onclick = () => openStop(null);
+for (const id of ['#cam', '#files']) $(id).onchange = e => { const f = [...e.target.files]; e.target.value = ''; importFiles(f); };
+$('#planbtn').onclick = () => plan(true);
+const sec = $('#stopsec');
+addEventListener('dragover', e => { e.preventDefault(); sec.classList.add('drop'); });
+addEventListener('dragleave', e => { if (!e.relatedTarget) sec.classList.remove('drop'); });
+addEventListener('drop', e => { e.preventDefault(); sec.classList.remove('drop'); if (e.dataTransfer.files.length) importFiles(e.dataTransfer.files); });
+addEventListener('paste', e => { if (e.clipboardData.files.length && !document.querySelector('dialog[open]')) importFiles(e.clipboardData.files); });
+for (const s of S.stops) if (s.status === 'pending') s.status = 'pending';
+render(); loadShared().then(locateAll);
