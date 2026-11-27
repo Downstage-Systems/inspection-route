@@ -190,25 +190,58 @@ async function drain() {
 
 /* ---------- scanning page after page ---------- */
 let camStream = null, camCount = 0, scanNo = 0;
-let camNative = false;
+let camNative = false, camList = [], camId = '';
+const CAMWANT = { width: { ideal: 3840 }, height: { ideal: 2160 } };
+const camNum = d => { const m = /(\d+)\s*,\s*facing/i.exec(d.label) || /\s(\d+)\b/.exec(d.label); return m ? +m[1] : 99; }; // "camera2 0, facing back" is camera 0
+async function openLens(id) { // swap to one named camera; the old one must be let go first on most phones
+  if (camStream) camStream.getTracks().forEach(t => t.stop());
+  try { return await navigator.mediaDevices.getUserMedia({ audio: false, video: Object.assign({ deviceId: { exact: id } }, CAMWANT) }); }
+  catch (e) { return await navigator.mediaDevices.getUserMedia({ audio: false, video: Object.assign({ facingMode: { ideal: 'environment' } }, CAMWANT) }); }
+}
+// Phones with several rear cameras often hand over the ultrawide. Pick the main one: the lens he chose last time,
+// else a rear camera not named ultra/wide/tele/macro, lowest number first (Android calls the main one "camera2 0, facing back").
+async function mainCamera(st) {
+  camStream = st;
+  try {
+    const all = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput' && d.deviceId);
+    const back = all.filter(d => /back|rear|environment/i.test(d.label));
+    camList = (back.length ? back : all).slice().sort((a, b) => camNum(a) - camNum(b));
+    const cur = st.getVideoTracks()[0].getSettings().deviceId || '', saved = LS.get('ir.cam', '');
+    const main = camList.find(d => d.deviceId === saved) || camList.find(d => !/ultra|wide|tele|macro|depth/i.test(d.label)) || camList[0];
+    camId = cur;
+    if (back.length > 1 && main && main.deviceId !== cur) { camStream = await openLens(main.deviceId); camId = camStream.getVideoTracks()[0].getSettings().deviceId || main.deviceId; }
+  } catch (e) {}
+  return camStream;
+}
+function showCam(st) {
+  camStream = st;
+  try { // sharpest picture, and never zoomed out wider than 1x
+    const tr = st.getVideoTracks()[0], cap = tr.getCapabilities && tr.getCapabilities(), set = tr.getSettings ? tr.getSettings() : {};
+    if (cap && cap.width && cap.height) tr.applyConstraints({ width: { ideal: cap.width.max }, height: { ideal: cap.height.max } }).catch(() => {});
+    if (cap && cap.zoom && set.zoom < 1 && cap.zoom.max >= 1) tr.applyConstraints({ advanced: [{ zoom: 1 }] }).catch(() => {});
+  } catch (e) {}
+  $('#camlens').hidden = camList.length < 2;
+  const v = $('#camvideo'); v.srcObject = st; const p = v.play(); if (p && p.catch) p.catch(() => {});
+}
 function openCam() {
   const md = navigator.mediaDevices, dlg = $('#camdlg');
-  const want = { facingMode: { ideal: 'environment' }, width: { ideal: 3840 }, height: { ideal: 2160 } };
-  md.getUserMedia({ audio: false, video: want })
+  md.getUserMedia({ audio: false, video: Object.assign({ facingMode: { ideal: 'environment' } }, CAMWANT) })
     .catch(e => (e && e.name === 'OverconstrainedError') ? md.getUserMedia({ audio: false, video: true }) : Promise.reject(e))
-    .then(st => {
-      try { // ask the camera for its sharpest picture: small print needs it
-        const tr = st.getVideoTracks()[0], cap = tr.getCapabilities && tr.getCapabilities();
-        if (cap && cap.width && cap.height) tr.applyConstraints({ width: { ideal: cap.width.max }, height: { ideal: cap.height.max } }).catch(() => {});
-      } catch (e) {}
-      camStream = st; camCount = 0; $('#camcount').textContent = 'No pages yet';
-      const v = $('#camvideo'); v.srcObject = st; dlg.showModal(); const p = v.play(); if (p && p.catch) p.catch(() => {});
-    })
+    .then(mainCamera)
+    .then(st => { camCount = 0; $('#camcount').textContent = 'No pages yet'; dlg.showModal(); showCam(st); })
     .catch(e => {
       if (camStream) { camStream.getTracks().forEach(t => t.stop()); camStream = null; }
       camNative = true;
       say('The live camera view is not available here (' + ((e && e.name) || 'blocked') + '). Tap Scan pages again to use the phone camera.', true);
     });
+}
+async function nextLens() { // cycle the rear cameras and remember the choice on this phone
+  if (camList.length < 2) return;
+  const i = camList.findIndex(d => d.deviceId === camId), next = camList[(i + 1) % camList.length], b = $('#camlens');
+  b.disabled = true;
+  try { const st = await openLens(next.deviceId); camId = st.getVideoTracks()[0].getSettings().deviceId || next.deviceId; LS.set('ir.cam', camId); showCam(st); }
+  catch (e) { say('Could not switch camera.', true); }
+  b.disabled = false;
 }
 async function shoot() {
   const v = $('#camvideo'), b = $('#shutter'); if (!camStream || !v.videoWidth) return;
@@ -223,7 +256,7 @@ async function shoot() {
 }
 // The tile is a real camera input. Where a live view works, show that instead; otherwise the tap opens the phone's own camera.
 const liveCam = () => !camNative && navigator.mediaDevices && navigator.mediaDevices.getUserMedia && $('#camdlg').showModal;
-$('#scanbtn').addEventListener('click', e => { if (liveCam()) { e.preventDefault(); openCam(); } }); $('#shutter').onclick = shoot; $('#camdone').onclick = () => $('#camdlg').close();
+$('#scanbtn').addEventListener('click', e => { if (liveCam()) { e.preventDefault(); openCam(); } }); $('#shutter').onclick = shoot; $('#camlens').onclick = nextLens; $('#camdone').onclick = () => $('#camdlg').close();
 $('#camdlg').addEventListener('close', () => { if (camStream) camStream.getTracks().forEach(t => t.stop()); camStream = null; $('#camvideo').srcObject = null; });
 
 /* ---------- planning ---------- */
