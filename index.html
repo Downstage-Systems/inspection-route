@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#0b6e4f">
+<meta name="theme-color" content="#1b2733">
 <title>Inspection Route</title>
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
 <style>
@@ -11,11 +11,15 @@
 :root{
   --bg:#f2f5f3; --panel:#ffffff; --ink:#15211c; --muted:#5b6a64; --line:#d8e0dc;
   --accent:#0b6e4f; --accent-ink:#ffffff; --soft:#e3f1ec; --warn:#a85a05; --bad:#b3261e; --done:#8b9993;
+  --head:#1b2733; --head-ink:#ffffff; --sel:#1b2733; --sel-ink:#ffffff;
+  --blue:#1d5fd1; --violet:#6b47c9; --amber:#b25a06; --teal:#0e7490; --rose:#be185d; --olive:#4d7c0f;
   --r:12px; --font:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
 }
 @media (prefers-color-scheme:dark){:root{
   --bg:#0e1412; --panel:#171f1c; --ink:#e5ece9; --muted:#93a39c; --line:#2a3531;
   --accent:#36b98a; --accent-ink:#04231a; --soft:#1c2f28; --warn:#f0a94a; --bad:#ff8a80; --done:#6f7d77; color-scheme:dark;
+  --head:#101920; --head-ink:#e8eef2; --sel:#dfe7ec; --sel-ink:#10181e;
+  --blue:#6ea8ff; --violet:#b39dfa; --amber:#f0a94a; --teal:#4cc4dc; --rose:#f47fb1; --olive:#a3cf5c;
 }}
 *{box-sizing:border-box}
 html,body{margin:0;max-width:100%;overflow-x:hidden;overflow-x:clip;overscroll-behavior-x:none}
@@ -28,11 +32,11 @@ input[type=time]::-webkit-date-and-time-value{text-align:left;min-height:1.4em}
 body{background:var(--bg);color:var(--ink);font:15px/1.4 var(--font);-webkit-text-size-adjust:100%}
 [hidden]{display:none!important}
 button,input,select{font:inherit;color:inherit}
-header{position:sticky;top:0;z-index:1000;background:var(--accent);color:var(--accent-ink);
+header{position:sticky;top:0;z-index:1000;background:var(--head);color:var(--head-ink);border-bottom:3px solid var(--accent);
   display:flex;align-items:center;gap:8px;padding:10px max(16px,env(safe-area-inset-left)) 10px max(16px,env(safe-area-inset-right));
   padding-top:calc(10px + env(safe-area-inset-top))}
 header h1{font-size:18px;margin:0;flex:1;letter-spacing:.01em}
-header button{background:transparent;border:1.5px solid color-mix(in srgb,var(--accent-ink) 45%,transparent);color:inherit;
+header button{background:transparent;border:1.5px solid color-mix(in srgb,var(--head-ink) 40%,transparent);color:inherit;
   border-radius:10px;height:40px;padding:0 12px;display:flex;align-items:center;gap:6px;cursor:pointer}
 main{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;padding:16px max(16px,env(safe-area-inset-left)) 120px max(16px,env(safe-area-inset-right));max-width:1280px;margin:0 auto}
 @media (min-width:900px){main{grid-template-columns:minmax(380px,460px) 1fr;align-items:start}
@@ -45,7 +49,7 @@ h2{font-size:12px;text-transform:uppercase;letter-spacing:.09em;color:var(--mute
 .seg{display:grid;grid-template-columns:repeat(3,1fr);border:1.5px solid var(--line);border-radius:10px;overflow:hidden}
 .seg button{border:0;background:transparent;height:42px;cursor:pointer;border-left:1.5px solid var(--line);padding:0 4px}
 .seg button:first-child{border-left:0}
-.seg button[aria-pressed=true]{background:var(--accent);color:var(--accent-ink);font-weight:600}
+.seg button[aria-pressed=true]{background:var(--sel);color:var(--sel-ink);font-weight:600}
 input[type=text],input[type=time],input[type=number],select{width:100%;height:44px;border:1.5px solid var(--line);border-radius:10px;background:var(--bg);padding:0 12px}
 :focus-visible{outline:3px solid color-mix(in srgb,var(--accent) 55%,transparent);outline-offset:2px}
 .tiles{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
@@ -60,8 +64,26 @@ input[type=text],input[type=time],input[type=number],select{width:100%;height:44
 .stop.done,.stop.off{opacity:.55}
 .stop.off .badge{background:var(--done)}
 .rsel{height:34px;width:auto;border-radius:99px;padding:0 8px;font-size:13px;background:var(--soft);border:1.5px solid var(--line)}
-.cbtn.rt{border-style:dashed}
-.cbtn.sug{background:var(--soft);border-color:var(--accent);color:var(--accent);font-weight:600}
+.cbtn.rt{border-color:var(--c);color:var(--c);font-weight:600}
+.cbtn.rt[aria-pressed=true]{background:var(--c);border-color:var(--c);color:var(--panel)}
+/* One colour per route, shared by its button, its stop numbers, its menu and its map pins. */
+.r1{--c:var(--blue)}.r2{--c:var(--violet)}.r3{--c:var(--amber)}.r4{--c:var(--teal)}.r5{--c:var(--rose)}.r6{--c:var(--olive)}
+.stop[class*=" r"] .badge,.pin[class*=" r"]{background:var(--c);color:var(--panel)}
+.stop[class*=" r"]{border-left:4px solid var(--c)}
+.stop[class*=" r"] .rsel{border-color:var(--c);color:var(--c);background:color-mix(in srgb,var(--c) 12%,var(--panel));font-weight:600}
+.stop.off .badge,.stop.fail .badge{color:#fff}
+/* The three ways to add a stop, and the three trip figures, each get their own hue. */
+.t1{--c:var(--blue)}.t2{--c:var(--violet)}.t3{--c:var(--amber)}
+.tile{background:color-mix(in srgb,var(--c,var(--accent)) 11%,var(--panel));border-color:color-mix(in srgb,var(--c,var(--accent)) 38%,var(--line))}
+.tile svg{stroke:var(--c,var(--accent))}
+.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;border:0;padding:0}
+.stat{border-radius:var(--r);padding:10px 8px;text-align:center;background:color-mix(in srgb,var(--c) 12%,var(--panel));border:1.5px solid color-mix(in srgb,var(--c) 38%,var(--line))}
+.stat b{display:block;font-size:20px;line-height:1.15;color:var(--c);font-variant-numeric:tabular-nums}
+.stat span{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted)}
+.meta .arr{color:var(--blue);font-weight:650}
+h2{display:flex;align-items:center;gap:8px}
+h2::before{content:"";width:10px;height:10px;border-radius:3px;background:var(--hc,var(--accent))}
+.cbtn.sug{background:color-mix(in srgb,var(--violet) 12%,var(--panel));border-color:var(--violet);color:var(--violet);font-weight:600}
 #misses{display:grid;gap:8px}
 .miss{display:grid;grid-template-columns:76px minmax(0,1fr);gap:10px;border:1.5px solid var(--bad);border-radius:var(--r);padding:10px}
 .miss img,.miss .nopic{width:76px;height:100px;object-fit:cover;object-position:top;border-radius:8px;border:1px solid var(--line);cursor:pointer;background:var(--soft);display:grid;place-items:center;font-size:28px;color:var(--muted)}
@@ -72,7 +94,7 @@ input[type=text],input[type=time],input[type=number],select{width:100%;height:44
 #f_img.big{width:230%;max-width:none;cursor:zoom-out}
 .cities{display:flex;flex-wrap:wrap;gap:6px}
 .cbtn{height:40px;padding:0 12px;border-radius:99px;border:1.5px solid var(--line);background:var(--panel);cursor:pointer}
-.cbtn[aria-pressed=true]{background:var(--accent);color:var(--accent-ink);border-color:var(--accent);font-weight:600}
+.cbtn[aria-pressed=true]{background:var(--sel);color:var(--sel-ink);border-color:var(--sel);font-weight:600}
 #loglist{display:grid;gap:8px;max-height:50vh;overflow-y:auto}
 .logrow{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:start;border:1.5px solid var(--line);border-radius:var(--r);padding:10px}
 .logrow summary{cursor:pointer;font-variant-numeric:tabular-nums}
@@ -144,7 +166,7 @@ dialog h3{margin:0;font-size:17px}
 
 <main>
  <div class="col">
-  <section aria-label="Trip">
+  <section aria-label="Trip" style="--hc:var(--blue)">
     <h2>Trip</h2>
     <div class="row"><label>Start from</label>
       <div class="seg" id="startseg">
@@ -164,16 +186,16 @@ dialog h3{margin:0;font-size:17px}
   <section aria-label="Stops" id="stopsec">
     <h2>Stops</h2>
     <div class="tiles">
-<label class="tile" id="scanbtn"><svg viewBox="0 0 24 24" fill="none" stroke-width="2"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>Scan pages
+<label class="tile t1" id="scanbtn"><svg viewBox="0 0 24 24" fill="none" stroke-width="2"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>Scan pages
         <input type="file" id="cam" accept="image/*" capture="environment"></label>
-      <label class="tile"><svg viewBox="0 0 24 24" fill="none" stroke-width="2"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4M9 13h6M9 17h6"/></svg>Add files
+      <label class="tile t2"><svg viewBox="0 0 24 24" fill="none" stroke-width="2"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4M9 13h6M9 17h6"/></svg>Add files
         <input type="file" id="files" accept="image/*,application/pdf,.pdf,.txt,.csv,text/plain,text/csv" multiple></label>
-      <button class="tile" type="button" id="typebtn"><svg viewBox="0 0 24 24" fill="none" stroke-width="2"><path d="M12 21s7-6.2 7-11.5A7 7 0 0 0 5 9.5C5 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/></svg>Type a stop</button>
+      <button class="tile t3" type="button" id="typebtn"><svg viewBox="0 0 24 24" fill="none" stroke-width="2"><path d="M12 21s7-6.2 7-11.5A7 7 0 0 0 5 9.5C5 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/></svg>Type a stop</button>
     </div>
     <p class="hint" id="emptyhint">Scan pages one after another, or add photos and PDFs: the address is read off each page. On a computer you can also drop files here.</p>
     <div id="misses" hidden></div>
     <div id="cities" class="cities" hidden></div>
-    <div id="totals" class="endrow toprow" hidden></div>
+    <div id="totals" class="stats" hidden></div>
     <div id="mapslot" hidden></div>
     <ol id="stops"></ol>
     <div id="endrow" class="endrow" hidden></div>
@@ -225,7 +247,7 @@ dialog h3{margin:0;font-size:17px}
   <div class="row"><label for="s_maps">Navigation opens in</label><select id="s_maps">
     <option value="auto">This device's default maps app</option><option value="google">Google Maps</option><option value="waze">Waze</option><option value="apple">Apple Maps</option></select></div>
   <div class="row"><label for="s_mins">Minutes per inspection</label><input type="number" id="s_mins" min="0" max="600" inputmode="numeric"></div>
-  <p class="hint">Version 9</p>
+  <p class="hint">Version 10</p>
   <div class="dlgacts"><button class="btn" type="button" id="s_cancel">Cancel</button><button class="btn go" type="submit">Save</button></div>
 </form></dialog>
 
@@ -258,7 +280,7 @@ dialog h3{margin:0;font-size:17px}
 </form></dialog>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
-<script src="core.js?v=9"></script>
-<script src="app.js?v=9"></script>
+<script src="core.js?v=10"></script>
+<script src="app.js?v=10"></script>
 </body>
 </html>

@@ -371,7 +371,7 @@ function render() {
   if (!cb.hidden) {
     const chip = (text, on, fn, cls) => { const b = el('button', { type: 'button', class: 'cbtn ' + (cls || '') }, text); b.setAttribute('aria-pressed', on); b.onclick = fn; cb.append(b); };
     chip('All stops (' + okCount + ')', !S.cities.length && !S.routes.length, () => { S.cities = []; S.routes = []; changed(); });
-    for (const r of rts) chip('Route ' + r + ' (' + rc[r] + ')', S.routes.includes(r), () => { S.cities = []; S.routes = S.routes.includes(r) ? S.routes.filter(x => x !== r) : [...S.routes, r]; changed(); }, 'rt');
+    for (const r of rts) chip('Route ' + r + ' (' + rc[r] + ')', S.routes.includes(r), () => { S.cities = []; S.routes = S.routes.includes(r) ? S.routes.filter(x => x !== r) : [...S.routes, r]; changed(); }, 'rt r' + ((r - 1) % 6 + 1));
     if (cityCount > 1) for (const c of names) chip(c + ' (' + counts[c] + ')', !S.routes.length && S.cities.includes(c), () => { S.routes = []; S.cities = S.cities.includes(c) ? S.cities.filter(x => x !== c) : [...S.cities, c]; changed(); });
   }
   if (okCount >= 4) { const b = el('button', { type: 'button', class: 'cbtn sug' }, 'Suggest routes'); b.onclick = openSuggest; cb.append(b); }
@@ -388,13 +388,13 @@ function render() {
   S.stops.forEach((s, i) => {
     const on = inTrip(s), leg = S.route && on ? S.route.legs[n] : null;
     if (on) n++;
-    let meta = '';
+    let meta = '', arr = '';
     if (s.status === 'pending') meta = 'Finding it on the map…';
     else if (s.status === 'fail') meta = 'Address not found. Tap the pencil to fix it.';
     else if (s.rt === -1) meta = 'Skipped today';
     else if (!on) meta = 'Not on this trip';
     else if (leg) { t = new Date(t.getTime() + leg.dur * 1000); drive += leg.dur; dist += leg.dist; there += s.mins * 60;
-      meta = Core.fmtDur(leg.dur) + ' drive · ' + Core.fmtDist(leg.dist) + ' · arrive ' + clock(t); t = new Date(t.getTime() + s.mins * 60000); }
+      meta = Core.fmtDur(leg.dur) + ' drive · ' + Core.fmtDist(leg.dist) + ' · '; arr = 'arrive ' + clock(t); t = new Date(t.getTime() + s.mins * 60000); }
     const chips = el('div', { class: 'chips' });
     if (s.status === 'ok') { const sel = el('select', { class: 'rsel', title: 'Put this stop on a route' }); sel.setAttribute('aria-label', 'Route for this stop');
       for (let r = 0; r <= Math.max(maxRt, s.rt || 0); r++) sel.append(el('option', { value: String(r), selected: (s.rt || 0) === r }, r ? 'Route ' + r : 'No route'));
@@ -407,11 +407,11 @@ function render() {
     if (s.src) chips.append(el('span', { class: 'chip' }, s.src.length > 22 ? s.src.slice(0, 20) + '…' : s.src));
     const go = el('a', { class: 'btn go' + (s.status === 'ok' ? '' : ' off'), href: s.status === 'ok' ? navLink(s) : '#', target: '_blank', rel: 'noopener' }, icon('nav'), 'Navigate');
     const mk = (ic, title, fn, cls, dis) => { const b = el('button', { class: 'btn ' + (cls || ''), type: 'button', title, disabled: !!dis }, icon(ic)); b.setAttribute('aria-label', title); b.onclick = fn; return b; };
-    list.append(el('li', { class: 'stop' + (s.done ? ' done' : '') + (s.kind === 'extra' ? ' extra' : '') + (s.status === 'fail' ? ' fail' : '') + (s.status === 'ok' && !on ? ' off' : '') },
+    list.append(el('li', { class: 'stop' + (s.done ? ' done' : '') + (s.kind === 'extra' ? ' extra' : '') + (s.status === 'fail' ? ' fail' : '') + (s.status === 'ok' && !on ? ' off' : '') + (s.rt > 0 ? ' r' + ((s.rt - 1) % 6 + 1) : '') },
       el('div', { class: 'badge' }, on ? String(n) : (s.status === 'fail' ? '!' : s.status === 'ok' ? '·' : '…')),
       el('div', { class: 'body' },
         el('div', { class: 'name' }, s.label || s.addr), s.label ? el('div', { class: 'addr' }, s.addr) : null,
-        el('div', { class: 'meta' }, meta), chips.children.length ? chips : null),
+        el('div', { class: 'meta' }, meta, arr ? el('span', { class: 'arr' }, arr) : null), chips.children.length ? chips : null),
         el('div', { class: 'acts' }, go,
           mk('ok', s.done ? 'Mark not done' : 'Mark done', () => { s.done = !s.done; save(); render(); }, s.done ? 'on' : ''),
           mk('up', 'Move earlier', () => move(i, -1), '', i === 0 || busy),
@@ -426,7 +426,8 @@ function render() {
       er.append(el('span', {}, 'Finish: ' + S.route.end.label), el('span', {}, Core.fmtDur(e.dur) + ' · ' + clock(t))); }
     else er.append(el('span', {}, 'Finish at the last stop'), el('span', {}, 'done ' + clock(t)));
     const miles = (dist / 1609.344).toFixed(1) + ' miles';
-    tot.append(el('span', { class: 'total' }, 'Total: ' + miles), el('span', { class: 'total' }, Core.fmtDur(drive) + ' driving'));
+    const stat = (big, small, cls) => el('div', { class: 'stat ' + cls }, el('b', {}, big), el('span', {}, small));
+    tot.append(stat(String(n), n > 1 ? 'stops' : 'stop', 't2'), stat((dist / 1609.344).toFixed(1), 'miles', 't1'), stat(Core.fmtDur(drive), 'driving', 't3'));
     lastTot = { n, dist, drive };
     $('#sum').textContent = n + ' stop' + (n > 1 ? 's' : '') + ' · ' + miles + ' · ' + Core.fmtDur(drive) + ' driving';
     tot.title = 'Plus ' + Core.fmtDur(there) + ' at the stops';
@@ -454,7 +455,7 @@ function drawMap() {
   const pin = (p, txt, cls, tip) => L.marker([p.lat, p.lon], { icon: L.divIcon({ className: '', html: '<div class="pin ' + cls + '" style="width:26px;height:26px">' + txt + '</div>', iconSize: [26, 26], iconAnchor: [13, 13] }) }).bindTooltip(tip).addTo(layer);
   const pts = []; let n = 0;
   if (S.route) { pts.push(S.route.start); pin(S.route.start, 'S', 's', 'Start'); }
-  for (const s of S.stops) if (inTrip(s)) { n++; pts.push(s); pin(s, n, s.kind === 'extra' ? 'x' : '', s.label || s.addr); }
+  for (const s of S.stops) if (inTrip(s)) { n++; pts.push(s); pin(s, n, (s.kind === 'extra' ? 'x' : '') + (s.rt > 0 ? ' r' + ((s.rt - 1) % 6 + 1) : ''), s.label || s.addr); }
     else if (s.status === 'ok') L.circleMarker([s.lat, s.lon], { radius: 5, color: '#7b8a84', weight: 2, fillOpacity: .5 }).bindTooltip(s.label || s.addr).addTo(layer);
   if (S.route && S.route.end) { pts.push(S.route.end); pin(S.route.end, 'F', 's', 'Finish'); }
   if (S.route) L.polyline(geom || pts.map(p => [p.lat, p.lon]), { color: '#0b6e4f', weight: 4, opacity: .8, dashArray: geom ? null : '6 8' }).addTo(layer);
