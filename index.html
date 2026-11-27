@@ -18,7 +18,11 @@
   --accent:#36b98a; --accent-ink:#04231a; --soft:#1c2f28; --warn:#f0a94a; --bad:#ff8a80; --done:#6f7d77; color-scheme:dark;
 }}
 *{box-sizing:border-box}
-html,body{margin:0}
+html,body{margin:0;max-width:100%;overflow-x:hidden;overflow-x:clip;overscroll-behavior-x:none}
+body{touch-action:pan-y pinch-zoom}
+main,section,.row,.seg,.tiles,#stops{min-width:0;max-width:100%}
+.seg button,.tile{min-width:0;overflow-wrap:anywhere}
+input{min-width:0;max-width:100%}
 body{background:var(--bg);color:var(--ink);font:15px/1.4 var(--font);-webkit-text-size-adjust:100%}
 [hidden]{display:none!important}
 button,input,select{font:inherit;color:inherit}
