@@ -440,8 +440,14 @@ function render() {
   drawMap();
 }
 function move(i, d) { const j = i + d; if (j < 0 || j >= S.stops.length) return; [S.stops[i], S.stops[j]] = [S.stops[j], S.stops[i]]; const had = !!S.route; S.route = null; geom = null; save(); render(); if (had) plan(false); }
+const WIDE = matchMedia('(min-width:900px)');
+WIDE.addEventListener && WIDE.addEventListener('change', () => render());
 function drawMap() {
   if (!self.L) { $('#mapwrap').hidden = true; return; }
+  // Once a route is planned, a phone shows the map above the stop list (a wide screen keeps it alongside).
+  const slot = $('#mapslot'), mw = $('#mapwrap'), top = !!S.route && !WIDE.matches, home = top ? slot : $('main');
+  slot.hidden = !top;
+  if (mw.parentNode !== home) { home.append(mw); if (map) map.invalidateSize(); }
   if (!map) { map = L.map('map', { zoomControl: true }).setView([39.5, -98.35], 4);
     L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(map); layer = L.layerGroup().addTo(map); }
   layer.clearLayers();

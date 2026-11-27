@@ -104,6 +104,8 @@ input[type=text],input[type=time],input[type=number],select{width:100%;height:44
 #sum{margin:0;text-align:center;font-weight:700;font-size:16px;font-variant-numeric:tabular-nums}
 #status{min-height:20px;font-size:13px;color:var(--muted);text-align:center;margin:0}
 #status.bad{color:var(--bad)}
+#mapslot #mapwrap{height:280px}
+.endrow.toprow{border-top:0;padding-top:0}
 #mapwrap{height:340px;border-radius:var(--r);overflow:hidden;border:1px solid var(--line);background:var(--panel)}
 #map{height:100%;width:100%}
 .pin{background:var(--accent);color:var(--accent-ink);border-radius:50%;border:2px solid #fff;display:grid;place-items:center;font:700 12px var(--font);box-shadow:0 1px 4px #0006}
@@ -171,9 +173,10 @@ dialog h3{margin:0;font-size:17px}
     <p class="hint" id="emptyhint">Scan pages one after another, or add photos and PDFs: the address is read off each page. On a computer you can also drop files here.</p>
     <div id="misses" hidden></div>
     <div id="cities" class="cities" hidden></div>
+    <div id="totals" class="endrow toprow" hidden></div>
+    <div id="mapslot" hidden></div>
     <ol id="stops"></ol>
     <div id="endrow" class="endrow" hidden></div>
-    <div id="totals" class="endrow" hidden></div>
     <div class="dlgacts" id="listacts" hidden>
       <button class="btn go" type="button" id="donebtn" hidden>Trip done</button>
       <a class="btn" id="wholebtn" target="_blank" rel="noopener" hidden>Whole route in Google Maps</a>
@@ -222,7 +225,7 @@ dialog h3{margin:0;font-size:17px}
   <div class="row"><label for="s_maps">Navigation opens in</label><select id="s_maps">
     <option value="auto">This device's default maps app</option><option value="google">Google Maps</option><option value="waze">Waze</option><option value="apple">Apple Maps</option></select></div>
   <div class="row"><label for="s_mins">Minutes per inspection</label><input type="number" id="s_mins" min="0" max="600" inputmode="numeric"></div>
-  <p class="hint">Version 8</p>
+  <p class="hint">Version 9</p>
   <div class="dlgacts"><button class="btn" type="button" id="s_cancel">Cancel</button><button class="btn go" type="submit">Save</button></div>
 </form></dialog>
 
@@ -255,7 +258,7 @@ dialog h3{margin:0;font-size:17px}
 </form></dialog>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
-<script src="core.js?v=8"></script>
-<script src="app.js?v=8"></script>
+<script src="core.js?v=9"></script>
+<script src="app.js?v=9"></script>
 </body>
 </html>
